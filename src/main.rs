@@ -1,4 +1,5 @@
 mod ffi;
+mod ppu;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -71,11 +72,48 @@ impl GbaInput {
     }
 }
 
+const PPU_SHADER: &str = r#"
+struct VsOut {
+    @builtin(position) pos: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+};
+
+@vertex
+fn vs_main(@builtin(vertex_index) idx: u32) -> VsOut {
+    var positions = array<vec2<f32>, 3>(
+        vec2<f32>(-1.0, -1.0),
+        vec2<f32>( 3.0, -1.0),
+        vec2<f32>(-1.0,  3.0),
+    );
+    var uvs = array<vec2<f32>, 3>(
+        vec2<f32>(0.0, 1.0),
+        vec2<f32>(2.0, 1.0),
+        vec2<f32>(0.0, -1.0),
+    );
+    var out: VsOut;
+    out.pos = vec4<f32>(positions[idx], 0.0, 1.0);
+    out.uv = uvs[idx];
+    return out;
+}
+
+@group(0) @binding(0) var screen_tex: texture_2d<f32>;
+@group(0) @binding(1) var screen_sampler: sampler;
+
+@fragment
+fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
+    return textureSample(screen_tex, screen_sampler, in.uv);
+}
+"#;
+
 struct GpuState {
     surface: wgpu::Surface<'static>,
     device: wgpu::Device,
     queue: wgpu::Queue,
     config: wgpu::SurfaceConfiguration,
+    screen_texture: wgpu::Texture,
+    render_pipeline: wgpu::RenderPipeline,
+    bind_group: wgpu::BindGroup,
+    rgba_buf: Vec<u8>,
 }
 
 impl GpuState {
@@ -125,11 +163,111 @@ impl GpuState {
         };
         surface.configure(&device, &config);
 
+        let screen_texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("GBA Screen Texture"),
+            size: wgpu::Extent3d {
+                width: GBA_WIDTH,
+                height: GBA_HEIGHT,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8UnormSrgb,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        let screen_view = screen_texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("Nearest Sampler"),
+            mag_filter: wgpu::FilterMode::Nearest,
+            min_filter: wgpu::FilterMode::Nearest,
+            ..Default::default()
+        });
+
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("PPU Quad Shader"),
+            source: wgpu::ShaderSource::Wgsl(PPU_SHADER.into()),
+        });
+
+        let bind_group_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("PPU Bind Group Layout"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        multisampled: false,
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+            ],
+        });
+
+        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("PPU Bind Group"),
+            layout: &bind_group_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&screen_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(&sampler),
+                },
+            ],
+        });
+
+        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("PPU Pipeline Layout"),
+            bind_group_layouts: &[&bind_group_layout],
+            push_constant_ranges: &[],
+        });
+
+        let render_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("PPU Render Pipeline"),
+            layout: Some(&pipeline_layout),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vs_main"),
+                buffers: &[],
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fs_main"),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format,
+                    blend: Some(wgpu::BlendState::REPLACE),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+            }),
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            multiview: None,
+            cache: None,
+        });
+
         Self {
             surface,
             device,
             queue,
             config,
+            screen_texture,
+            render_pipeline,
+            bind_group,
+            rgba_buf: vec![0u8; (GBA_WIDTH * GBA_HEIGHT * 4) as usize],
         }
     }
 
@@ -142,6 +280,35 @@ impl GpuState {
     }
 
     fn render(&mut self) {
+        ppu::render_frame_with_ram(
+            ffi::io(),
+            ffi::palette(),
+            ffi::vram(),
+            ffi::oam(),
+            ffi::ewram(),
+            ffi::iwram(),
+            &mut self.rgba_buf,
+        );
+        self.queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &self.screen_texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            &self.rgba_buf,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(GBA_WIDTH * 4),
+                rows_per_image: Some(GBA_HEIGHT),
+            },
+            wgpu::Extent3d {
+                width: GBA_WIDTH,
+                height: GBA_HEIGHT,
+                depth_or_array_layers: 1,
+            },
+        );
+
         let frame = match self.surface.get_current_texture() {
             Ok(f) => f,
             Err(_) => {
@@ -157,22 +324,17 @@ impl GpuState {
         let mut encoder = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("Clear Encoder"),
+                label: Some("PPU Blit Encoder"),
             });
 
         {
-            let _render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("Clear Pass"),
+            let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("PPU Blit Pass"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                     view: &view,
                     resolve_target: None,
                     ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color {
-                            r: 0.05,
-                            g: 0.08,
-                            b: 0.16,
-                            a: 1.0,
-                        }),
+                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
                         store: wgpu::StoreOp::Store,
                     },
                 })],
@@ -180,6 +342,9 @@ impl GpuState {
                 timestamp_writes: None,
                 occlusion_query_set: None,
             });
+            render_pass.set_pipeline(&self.render_pipeline);
+            render_pass.set_bind_group(0, &self.bind_group, &[]);
+            render_pass.draw(0..3, 0..1);
         }
 
         self.queue.submit(std::iter::once(encoder.finish()));
@@ -188,8 +353,8 @@ impl GpuState {
 }
 
 struct App {
-    window: Option<Arc<Window>>,
     gpu: Option<GpuState>,
+    window: Option<Arc<Window>>,
     input: GbaInput,
     next_frame_time: Instant,
     frame_count: u64,
@@ -198,8 +363,8 @@ struct App {
 impl App {
     fn new() -> Self {
         Self {
-            window: None,
             gpu: None,
+            window: None,
             input: GbaInput::default(),
             next_frame_time: Instant::now(),
             frame_count: 0,
@@ -251,7 +416,12 @@ impl ApplicationHandler for App {
         event: WindowEvent,
     ) {
         match event {
-            WindowEvent::CloseRequested => event_loop.exit(),
+            WindowEvent::CloseRequested => {
+                // Drop wgpu surface (and its EGL/Vulkan Wayland handles) before the winit Window.
+                self.gpu = None;
+                self.window = None;
+                event_loop.exit();
+            }
             WindowEvent::Resized(size) => {
                 if let Some(gpu) = &mut self.gpu {
                     gpu.resize(size.width, size.height);
@@ -290,14 +460,18 @@ impl ApplicationHandler for App {
     }
 }
 
-fn parse_cli_args() -> (Option<PathBuf>, Option<u64>) {
+fn parse_cli_args() -> (Option<PathBuf>, Option<PathBuf>, Option<u64>) {
     let mut args = std::env::args().skip(1);
     let mut rom_path = None;
+    let mut sav_path = None;
     let mut headless_frames = None;
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--rom" => {
                 rom_path = args.next().map(PathBuf::from);
+            }
+            "--sav" => {
+                sav_path = args.next().map(PathBuf::from);
             }
             "--headless-frames" => {
                 headless_frames = args.next().and_then(|v| v.parse::<u64>().ok());
@@ -305,12 +479,23 @@ fn parse_cli_args() -> (Option<PathBuf>, Option<u64>) {
             _ => {}
         }
     }
-    (rom_path, headless_frames)
+    (rom_path, sav_path, headless_frames)
 }
 
 fn main() {
     env_logger::init();
-    let (rom_path, headless_frames) = parse_cli_args();
+    let (rom_path, sav_path, headless_frames) = parse_cli_args();
+
+    let effective_sav = sav_path.or_else(|| {
+        if headless_frames.is_some() {
+            None
+        } else if let Some(rom) = &rom_path {
+            Some(rom.with_extension("sav"))
+        } else {
+            Some(PathBuf::from("ZoidsLegacy.sav"))
+        }
+    });
+    ffi::set_sram_path(effective_sav.as_deref());
 
     ffi::init(rom_path.as_deref()).expect("Failed to initialize GBA native engine");
     println!(

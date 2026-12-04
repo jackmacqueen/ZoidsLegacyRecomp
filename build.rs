@@ -7,7 +7,16 @@ use std::path::{Path, PathBuf};
 /// cleanly to native x86_64 with minimal preprocessing. Files with ARM assembly
 /// or 64-bit pointer-in-struct/array layout hazards are overridden in `native_shims/`.
 const DECOMP_M1_SOURCES: &[&str] = &[
+    // Battle
+    "battle/clear_battle_rules.c",
+    "battle/enable_battle_rule.c",
+    "battle/is_battle_camera_transition_complete.c",
+    "battle/popups/reset_battle_unit_popup_slots.c",
+    "battle/run_battle_camera_task.c",
+    "battle/update_battle_camera_transition.c",
     // Engine
+    "engine/append_string.c",
+    "engine/build_rotation_matrix_xyz.c",
     "engine/complete_vblank_update.c",
     "engine/consume_serial_link_packets.c",
     "engine/cos256.c",
@@ -15,23 +24,176 @@ const DECOMP_M1_SOURCES: &[&str] = &[
     "engine/initialize_engine.c",
     "engine/initialize_game.c",
     "engine/initialize_serial_link_driver.c",
+    "engine/multiply_matrix3x3_fixed8.c",
     "engine/prepare_serial_link_packet.c",
     "engine/read_keys.c",
     "engine/request_serial_link_transfer.c",
     "engine/run_idle_task.c",
     "engine/run_main_loop.c",
-    "engine/run_task_entry.c",
+    "engine/scale_by_percent.c",
     "engine/service_link_control_requests.c",
     "engine/sin256.c",
     "engine/start_serial_link_transfer.c",
-    "engine/start_task.c",
     "engine/stop_serial_link_driver.c",
+    "engine/transform_vector3_fixed8.c",
     "engine/update_key_repeat.c",
     "engine/update_link_driver_packets.c",
     "engine/update_serial_link_status.c",
     "engine/vblank_no_op.c",
+    // Events
+    "events/clear_event_flag.c",
+    "events/initialize_event_sprite_pool.c",
+    "events/load_event_sprite_graphics.c",
+    "events/move_event_camera.c",
+    "events/reset_event_scripts.c",
+    "events/set_event_flag.c",
+    "events/shake_event_camera.c",
+    "events/show_event_choices.c",
+    "events/start_map_event_script.c",
+    "events/test_event_flag.c",
+    // Event Commands (Overworld, Cutscenes, UI, Flags, Transitions)
+    "events/commands/event_animate_world_map_structure.c",
+    "events/commands/event_backup_player_and_field_state.c",
+    "events/commands/event_center_battle_camera.c",
+    "events/commands/event_change_bit_liger_zero_form.c",
+    "events/commands/event_change_map.c",
+    "events/commands/event_chevron_screen_transitions.c",
+    "events/commands/event_choice.c",
+    "events/commands/event_clear_additional_field_travel_restriction.c",
+    "events/commands/event_clear_flag.c",
+    "events/commands/event_close_portrait.c",
+    "events/commands/event_conceal_field_with_checkerboard.c",
+    "events/commands/event_conceal_field_with_dither.c",
+    "events/commands/event_conceal_field_with_rotating_split.c",
+    "events/commands/event_conceal_field_with_rotating_square.c",
+    "events/commands/event_conceal_field_with_scaled_z.c",
+    "events/commands/event_create_sprite.c",
+    "events/commands/event_destroy_sprite.c",
+    "events/commands/event_disable_world_map_decorations.c",
+    "events/commands/event_enable_battle_rule.c",
+    "events/commands/event_end.c",
+    "events/commands/event_enter_battle.c",
+    "events/commands/event_enter_field.c",
+    "events/commands/event_fade_screen_from_black.c",
+    "events/commands/event_fade_screen_from_white.c",
+    "events/commands/event_fade_screen_to_black.c",
+    "events/commands/event_fade_screen_to_white.c",
+    "events/commands/event_flash_screen_white.c",
+    "events/commands/event_focus_field_camera_on_actor.c",
+    "events/commands/event_if_flag_clear.c",
+    "events/commands/event_if_flag_set.c",
+    "events/commands/event_if_interacted_actor.c",
+    "events/commands/event_if_party_restriction.c",
+    "events/commands/event_if_player_deck_command_unlocked.c",
+    "events/commands/event_if_player_in_rect.c",
+    "events/commands/event_if_player_interaction.c",
+    "events/commands/event_if_player_team_has_pilot.c",
+    "events/commands/event_jump.c",
+    "events/commands/event_load_field_map_at_position.c",
+    "events/commands/event_load_sprite_graphics.c",
+    "events/commands/event_move_field_camera_in_direction.c",
+    "events/commands/event_move_sprite.c",
+    "events/commands/event_open_equipment_shop.c",
+    "events/commands/event_open_item_shop.c",
+    "events/commands/event_open_pause_menu.c",
+    "events/commands/event_open_team_setup_if_empty.c",
+    "events/commands/event_open_zoids_lab.c",
+    "events/commands/event_play_field_music.c",
+    "events/commands/event_play_map_music.c",
+    "events/commands/event_play_song.c",
+    "events/commands/event_queue_field_actor_command.c",
+    "events/commands/event_remove_actor.c",
+    "events/commands/event_remove_world_map_structure.c",
+    "events/commands/event_reset_sprite_pool.c",
+    "events/commands/event_reset_world_map_background_effects.c",
+    "events/commands/event_restart.c",
+    "events/commands/event_return_to_title.c",
+    "events/commands/event_reveal_field_with_checkerboard.c",
+    "events/commands/event_reveal_field_with_dither.c",
+    "events/commands/event_reveal_field_with_leftward_chevron.c",
+    "events/commands/event_reveal_field_with_rotating_split.c",
+    "events/commands/event_reveal_field_with_rotating_square.c",
+    "events/commands/event_reveal_field_with_scaled_z.c",
+    "events/commands/event_save_clear_data.c",
+    "events/commands/event_set_additional_field_travel_restriction.c",
+    "events/commands/event_set_field_actor_behavior.c",
+    "events/commands/event_set_field_travel_restriction.c",
+    "events/commands/event_set_field_view_center_position.c",
+    "events/commands/event_set_flag.c",
+    "events/commands/event_set_transport_model.c",
+    "events/commands/event_set_world_map_structure.c",
+    "events/commands/event_shake_field_camera.c",
+    "events/commands/event_show_credits.c",
+    "events/commands/event_show_pilot_portrait.c",
+    "events/commands/event_show_text.c",
+    "events/commands/event_show_world_map_bg1_overlay.c",
+    "events/commands/event_show_world_map_structure_appearance.c",
+    "events/commands/event_skip_marker.c",
+    "events/commands/event_spawn_actor.c",
+    "events/commands/event_spawn_actor_relative.c",
+    "events/commands/event_spawn_transport_actor.c",
+    "events/commands/event_stop_camera_shake.c",
+    "events/commands/event_stop_field_music.c",
+    "events/commands/event_stop_song.c",
+    "events/commands/event_unlock_bit_liger_zero_form.c",
+    "events/commands/event_wait_frames.c",
+    "events/commands/event_yes_no.c",
+    // Field
+    "field/advance_field_actor_position.c",
+    "field/blank_field_display_at_hblank.c",
+    "field/create_active_field_actor_sprites.c",
+    "field/create_field_actor.c",
+    "field/find_field_actor_slot.c",
+    "field/get_field_actor_animation_index.c",
+    "field/get_field_background_tile.c",
+    "field/get_field_map_cell_collision_mask.c",
+    "field/get_packed_field_map_cell_collision.c",
+    "field/hide_field_bg3_at_hblank.c",
+    "field/initialize_field_bg3_scanline_event.c",
+    "field/initialize_field_map_graphics.c",
+    "field/initialize_field_scanline_events.c",
+    "field/is_field_terrain_blocked_for_actor_model.c",
+    "field/pop_field_actor_command.c",
+    "field/request_field_actor_position_swap.c",
+    "field/request_field_map_change.c",
+    "field/reset_field_actors.c",
+    "field/reset_field_map_decoration_sprites.c",
+    "field/resolve_field_actor_collisions.c",
+    "field/resolve_field_map_collisions.c",
+    "field/restore_field_display_at_hblank.c",
+    "field/run_field_display_task.c",
+    "field/start_field_actor_target_movement.c",
+    "field/stop_field_bg3_scanline_event.c",
+    "field/unlock_event_interaction_actors.c",
+    "field/update_blinking_field_sprite.c",
+    "field/update_field_actor_commands.c",
+    "field/update_field_actor_facing_and_velocity.c",
+    "field/update_field_actor_map_cell.c",
+    "field/update_field_actor_sprite_positions.c",
+    "field/update_field_actor_target_movement.c",
+    "field/update_field_actor_wandering.c",
+    "field/update_field_actors.c",
+    "field/update_field_bg3_scanline_event.c",
+    "field/update_field_camera_follow.c",
+    "field/update_field_display.c",
+    "field/update_field_follower_catch_up.c",
+    "field/update_field_follower_position_history.c",
+    "field/update_player_field_actor_control.c",
+    "field/uses_unshifted_field_actor_collision_origin.c",
     // Game
+    "game/add_player_money.c",
+    "game/clear_game_completion_flag.c",
+    "game/clear_player_catalog_flags.c",
+    "game/clear_player_item_inventory.c",
+    "game/initialize_new_game_field_state.c",
+    "game/initialize_new_game_player_state.c",
+    "game/modes/run_field.c",
     "game/modes/run_intro.c",
+    "game/modes/run_load_game.c",
+    "game/modes/run_options_menu.c",
+    "game/reset_link_battle_results.c",
+    "game/reset_player_name_and_battle_quote.c",
+    "game/unlock_deck_command.c",
     // Graphics (pure-C subset; ASM/64-bit-pointer files are in native_overrides.c)
     "graphics/build_checkerboard_scanline_windows.c",
     "graphics/build_scanline_window_effects.c",
@@ -39,6 +201,7 @@ const DECOMP_M1_SOURCES: &[&str] = &[
     "graphics/clear_transfer_queue.c",
     "graphics/configure_checkerboard_scanline_windows.c",
     "graphics/configure_chevron_scanline_window.c",
+    "graphics/configure_display_windows.c",
     "graphics/configure_polygon_scanline_windows.c",
     "graphics/configure_rotating_split_scanline_windows.c",
     "graphics/configure_scaled_scanline_windows.c",
@@ -46,35 +209,109 @@ const DECOMP_M1_SOURCES: &[&str] = &[
     "graphics/create_sprite.c",
     "graphics/create_sprite_from_table.c",
     "graphics/create_sprite_group.c",
-    "graphics/destroy_sprite.c",
     "graphics/destroy_sprite_group.c",
     "graphics/disable_display_windows.c",
     "graphics/init_scanline_events.c",
+    "graphics/initialize_perspective_scanline_buffers.c",
     "graphics/initialize_screen_transitions.c",
     "graphics/is_screen_transition_complete.c",
+    "graphics/load_battle_terrain_and_sky_graphics.c",
     "graphics/load_compressed_palette.c",
+    "graphics/load_menu_gradient_background.c",
+    "graphics/load_pilot_portrait_graphics.c",
+    "graphics/load_sprite_graphics_from_table.c",
+    "graphics/load_zoid_icon_graphics.c",
+    "graphics/project_camera_point.c",
     "graphics/queue_copy.c",
+    "graphics/queue_pilot_portrait_graphics.c",
     "graphics/queue_tilemap_copy.c",
     "graphics/reset_scanline_events.c",
     "graphics/reset_scanline_window_buffers.c",
+    "graphics/set_display_window_bounds.c",
     "graphics/set_sprite_animation.c",
     "graphics/start_screen_transition.c",
+    "graphics/stop_perspective_scanline_callback.c",
+    "graphics/update_camera_rotation_matrix.c",
+    "graphics/update_double_scale_projected_sprite.c",
+    "graphics/update_perspective_scanline_buffers.c",
     "graphics/update_perspective_scanline_registers.c",
+    "graphics/update_projected_sprite.c",
     "graphics/update_scene_bg0_scanline_scroll.c",
     "graphics/update_scene_bg1_scanline_scroll.c",
     "graphics/update_screen_transition_registers.c",
     "graphics/update_sprite_groups.c",
-    // Field scanline callback called by HandleVBlank
-    "field/update_field_bg3_scanline_event.c",
+    // Runtime (pure-C string/byte helpers)
+    "runtime/copy_bytes.c",
+    "runtime/copy_string.c",
     // Save
     "save/init_sram_access.c",
+    "save/invalidate_save_blocks.c",
+    "save/read_save_block_0.c",
+    "save/read_save_block_1.c",
+    "save/read_save_block_2.c",
+    "save/read_save_block_3.c",
+    "save/read_save_block_4.c",
+    "save/read_save_block_5.c",
+    "save/read_save_block_6_and_verify.c",
+    "save/write_save_block_1.c",
+    "save/write_save_block_2.c",
+    "save/write_save_block_3.c",
+    "save/write_save_blocks_5_6.c",
+    "save/write_sram_with_retries.c",
     // UI
+    "ui/allocate_window_shift_jis_glyph_tiles.c",
     "ui/allocate_window_single_byte_glyph_tile.c",
+    "ui/append_extra_menu_rows.c",
+    "ui/bring_window_to_front.c",
+    "ui/clear_window.c",
+    "ui/close_window.c",
+    "ui/confirm_new_game_save_overwrite.c",
+    "ui/count_encoded_text_glyphs.c",
+    "ui/create_title_menu_selection_sprites.c",
+    "ui/draw_appended_window_text_item.c",
+    "ui/draw_window_text.c",
+    "ui/format_number_text.c",
+    "ui/get_window.c",
+    "ui/initialize_extra_menu_ui.c",
+    "ui/initialize_name_entry_ui.c",
+    "ui/initialize_title_menu_graphics.c",
+    "ui/is_name_entry_subtype_grid_active.c",
+    "ui/open_window.c",
+    "ui/populate_name_entry_character_grid.c",
+    "ui/print_name_entry_text.c",
+    "ui/print_window_text.c",
+    "ui/release_window_tile.c",
+    "ui/request_window_refresh.c",
     "ui/reserve_window_tile.c",
     "ui/reset_menu_key_repeat.c",
     "ui/reset_window_text_lists.c",
-    // Zoids (called by RunGameStateMachine)
+    "ui/run_player_battle_quote_entry.c",
+    "ui/run_player_name_entry.c",
+    "ui/run_title_menu_background_scroll.c",
+    "ui/run_title_secret_code_monitor.c",
+    "ui/send_window_to_back.c",
+    "ui/set_name_entry_character_category.c",
+    "ui/update_name_entry_from_keys.c",
+    "ui/update_title_menu_particle.c",
+    // Zoids
+    "zoids/add_or_reactivate_player_pilot.c",
+    "zoids/add_player_zoid.c",
+    "zoids/add_player_zoid_with_pilot.c",
+    "zoids/apply_equipment_stat_bonuses.c",
+    "zoids/apply_equipment_weight_penalty.c",
+    "zoids/apply_pilot_zoid_stat_modifiers.c",
+    "zoids/assign_player_pilot_to_zoid.c",
+    "zoids/assign_zoid_to_player_team.c",
+    "zoids/calculate_zoid_derived_stats.c",
+    "zoids/clamp_zoid_stats.c",
+    "zoids/get_zoid_form_id.c",
+    "zoids/get_zoid_form_index.c",
+    "zoids/initialize_player_auxiliary_pilot.c",
+    "zoids/load_auxiliary_pilot_effects.c",
+    "zoids/load_zoid_base_stats.c",
+    "zoids/recalculate_zoid_stats.c",
     "zoids/reset_equipment_stat_buffer_depth.c",
+    "zoids/restore_destroyed_zoid_hp.c",
 ];
 
 fn copy_dir_headers(src: &Path, dst: &Path) {
@@ -100,31 +337,79 @@ fn copy_dir_headers(src: &Path, dst: &Path) {
                     .replace("s16 *polygon_stream;", "u32 polygon_stream;");
             } else if file_name == "window.h" {
                 content = content.replace("u8 *glyphs;", "u32 glyphs;");
+            } else if file_name == "field_actor.h" {
+                content = content
+                    .replace("struct FieldActorSpriteOffsetView *sprite;", "u32 sprite;")
+                    .replace(
+                        "struct FieldActorSpriteOffsetView *secondary_sprite;",
+                        "u32 secondary_sprite;",
+                    )
+                    .replace("void *frame_table;", "u32 frame_table;")
+                    .replace("void *animation_table;", "u32 animation_table;")
+                    .replace("void *graphics;", "u32 graphics;")
+                    .replace("void *palette;", "u32 palette;")
+                    .replace("void *update_callback;", "u32 update_callback;")
+                    .replace("struct FieldTransportSpriteOffsetView *sprite;", "u32 sprite;");
+            } else if file_name == "field_display.h" {
+                content = content.replace("void *data;", "u32 data;");
+            } else if file_name == "event_script.h" {
+                content = content
+                    .replace("const u8 *compressed_graphics;", "u32 compressed_graphics;")
+                    .replace("struct WorldMapStructureSpriteOffsetView *structure;", "u32 structure;")
+                    .replace("struct WorldMapStructureSpriteOffsetView *dust;", "u32 dust;");
+            } else if file_name == "graphics_resources.h" {
+                content = content
+                    .replace("void *tiles;", "u32 tiles;")
+                    .replace("void *palette;", "u32 palette;")
+                    .replace("void *bg_tiles;", "u32 bg_tiles;")
+                    .replace("void *bg_tilemap;", "u32 bg_tilemap;")
+                    .replace("void *obj_tiles;", "u32 obj_tiles;")
+                    .replace("void *terrain_tiles;", "u32 terrain_tiles;")
+                    .replace("void *terrain_palette;", "u32 terrain_palette;")
+                    .replace("void *sky_tiles;", "u32 sky_tiles;")
+                    .replace("void *sky_palette;", "u32 sky_palette;");
+            } else if file_name == "zoid_body_sprites.h" {
+                content = content.replace(
+                    "struct BattleDisplaySprite *sprites[32];",
+                    "u32 sprites[32];",
+                );
             }
             fs::write(&target, content).unwrap();
         }
     }
 }
 
-/// Strip `register <type> <name> asm("rX")` while preserving `<type> <name>`.
+/// Strip `register <type> <name> asm("rX")` anywhere in source while preserving `<type> <name>`.
 fn strip_register_asm(src: &str) -> String {
     let mut out = String::with_capacity(src.len());
     for line in src.lines() {
-        let trimmed = line.trim_start();
-        if trimmed.starts_with("register ") && line.contains(" asm(\"") {
-            if let Some(asm_pos) = line.find(" asm(\"") {
-                if let Some(end_paren) = line[asm_pos..].find(')') {
-                    let before_reg = line.replacen("register ", "", 1);
-                    let new_asm_pos = before_reg.find(" asm(\"").unwrap();
-                    let new_end = new_asm_pos + end_paren + 1;
-                    out.push_str(&before_reg[..new_asm_pos]);
-                    out.push_str(&before_reg[new_end..]);
-                    out.push('\n');
-                    continue;
+        let mut cur = line.to_string();
+        while let Some(reg_pos) = cur.find("register ") {
+            // Ensure word boundary before "register"
+            let prev_ok = reg_pos == 0
+                || !(cur.as_bytes()[reg_pos - 1].is_ascii_alphanumeric()
+                    || cur.as_bytes()[reg_pos - 1] == b'_');
+            if !prev_ok {
+                break;
+            }
+            if let Some(asm_rel) = cur[reg_pos..].find(" asm(\"") {
+                let asm_pos = reg_pos + asm_rel;
+                // Only strip if inside the same statement (no ';' between register and asm)
+                if !cur[reg_pos..asm_pos].contains(';') {
+                    if let Some(end_rel) = cur[asm_pos..].find(')') {
+                        let end_pos = asm_pos + end_rel + 1;
+                        let mut next = String::with_capacity(cur.len());
+                        next.push_str(&cur[..reg_pos]);
+                        next.push_str(&cur[reg_pos + 9..asm_pos]);
+                        next.push_str(&cur[end_pos..]);
+                        cur = next;
+                        continue;
+                    }
                 }
             }
+            break;
         }
-        out.push_str(line);
+        out.push_str(&cur);
         out.push('\n');
     }
     out
@@ -207,10 +492,162 @@ fn preprocess_decomp_file(
         .unwrap_or_else(|e| panic!("failed to read {}: {e}", src_path.display()));
     let s1 = strip_register_asm(&raw);
     let s2 = extract_set_directives(&s1, extra_syms);
-    let s3 = rewrite_dma3_writes(&s2);
+    let mut s3 = rewrite_dma3_writes(&s2);
+
+    // Fix 64-bit pointer-in-32bit-EWRAM-slot hazards for Name Entry & Options
+    if src_path.ends_with("run_player_name_entry.c")
+        || src_path.ends_with("run_player_battle_quote_entry.c")
+        || src_path.ends_with("initialize_name_entry_ui.c")
+        || src_path.ends_with("update_name_entry_from_keys.c")
+    {
+        s3 = s3
+            .replace("void *name;", "u32 name;")
+            .replace("*(s32 **)NAME_ENTRY_CURSOR_RAM", "((s32 *)(uintptr_t)*(u32 *)NAME_ENTRY_CURSOR_RAM)")
+            .replace("*(s32 **)NAME_ENTRY_UP_ARROW_RAM", "((s32 *)(uintptr_t)*(u32 *)NAME_ENTRY_UP_ARROW_RAM)")
+            .replace("*(s32 **)NAME_ENTRY_DOWN_ARROW_RAM", "((s32 *)(uintptr_t)*(u32 *)NAME_ENTRY_DOWN_ARROW_RAM)")
+            .replace("*(u16 **)NAME_ENTRY_TEXT_BUFFER_RAM", "((u16 *)(uintptr_t)*(u32 *)NAME_ENTRY_TEXT_BUFFER_RAM)")
+            .replace("extern u16 *gNameEntryTextBuffer asm(\"D_0202170C\");", "extern u32 gNameEntryTextBuffer asm(\"D_0202170C\");")
+            .replace("gNameEntryTextBuffer = text_buffer;", "gNameEntryTextBuffer = (u32)(uintptr_t)text_buffer;")
+            .replace("gNameEntryTextBuffer + gNameEntryTextPosition", "((u16 *)(uintptr_t)gNameEntryTextBuffer) + gNameEntryTextPosition")
+            .replace("write_buffer_base = gNameEntryTextBuffer;", "write_buffer_base = (u16 *)(uintptr_t)gNameEntryTextBuffer;")
+            .replace("u16 **text_buffer_address;", "u32 *text_buffer_address;")
+            .replace("erase_buffer_base = *text_buffer_address;", "erase_buffer_base = (u16 *)(uintptr_t)*text_buffer_address;")
+            .replace("asm volatile(\"\" : \"=r\"(space_character_carrier));\n        fill_or_space_value = space_character_carrier;", "fill_or_space_value = NAME_ENTRY_SPACE_CHARACTER;")
+            .replace("asm volatile(\"\" : \"=r\"(space_character_carrier));\n                        fill_or_space_value = space_character_carrier;", "fill_or_space_value = NAME_ENTRY_SPACE_CHARACTER;");
+    }
+
+    // Fix 64-bit pointer-in-32bit-EWRAM-slot hazards and ARM inline asm in Field/Events
+    if src_path.ends_with("run_field.c") {
+        s3 = s3
+            .replace("extern struct Actor *D_02032990;", "extern u32 D_02032990;")
+            .replace("extern struct Actor *D_02032994;", "extern u32 D_02032994;")
+            .replace("spawn_slot = &D_02032994;", "*(u32 *)0x02032994 = (u32)(uintptr_t)spawned;")
+            .replace("spawn_slot = &D_02032990;", "*(u32 *)0x02032990 = (u32)(uintptr_t)spawned;")
+            .replace("*spawn_slot = spawned;", "")
+            .replace(
+                "register volatile u32 *outgoing ;\n",
+                "",
+            )
+            .replace("volatile u32 *outgoing ;\n", "")
+            .replace(
+                "        outgoing[0] = object_r0;\n        object_r0 = zero;\n        outgoing[1] = object_r0;\n        object_r0 = 8;\n        outgoing[2] = object_r0;\n        object_r1 = zero;\n        outgoing[3] = object_r1;\n        object_r0 = 0x4B;\n        object_r1 = 0xD;\n        spawned = ((void *(*)())CreateFieldActor)(object_r0, object_r1,\n            object_r2, object_r3);",
+                "        spawned = CreateFieldActor(0x4B, 0xD, object_r2, object_r3, *(u8 *)(entity_r6 + 0x1C), 0, 8, 0);",
+            )
+            .replace(
+                "asm volatile(\"mov %1, #0\\n\\tldrsh %0, [%0, %1]\" : \"+r\"(work), \"=r\"(first_zero));",
+                "work = (u32)(s32)*(s16 *)(uintptr_t)work; first_zero = 0;",
+            )
+            .replace(
+                "asm volatile(\"mov %1, #0\\n\\tldrsh %0, [%0, %1]\" : \"+r\"(work), \"=r\"(second_zero));",
+                "work = (u32)(s32)*(s16 *)(uintptr_t)work; second_zero = 0;",
+            );
+    } else if src_path.ends_with("get_field_map_cell_collision_mask.c")
+        || src_path.ends_with("update_field_actor_map_cell.c")
+    {
+        s3 = s3
+            .replace(
+                "extern u8 *gFieldMapCells asm(\"D_02032E94\");",
+                "extern u32 gFieldMapCells_u32 asm(\"D_02032E94\");\n#define gFieldMapCells ((u8 *)(uintptr_t)gFieldMapCells_u32)",
+            )
+            .replace(
+                "    if (gCurrentMapId == FIELD_MAP_PACKED_CELLS) {",
+                "    if (!gFieldMapCells) { actor->map_cell_value = 0; return; }\n    if (gCurrentMapId == FIELD_MAP_PACKED_CELLS) {",
+            )
+            .replace(
+                "    if (gCurrentMapId != FIELD_MAP_ACTOR_MODEL_TERRAIN) {",
+                "    if (!gFieldMapCells) return 0;\n    if (gCurrentMapId != FIELD_MAP_ACTOR_MODEL_TERRAIN) {",
+            );
+    } else if src_path.ends_with("update_field_actor_sprite_positions.c") {
+        s3 = s3
+            .replace(
+                "actor->sprite->",
+                "((struct FieldActorSpriteOffsetView *)(uintptr_t)actor->sprite)->",
+            )
+            .replace(
+                "actor->secondary_sprite->",
+                "((struct FieldActorSpriteOffsetView *)(uintptr_t)actor->secondary_sprite)->",
+            );
+    } else if src_path.ends_with("update_field_actor_target_movement.c") {
+        s3 = s3.replace("FIELD_ACTOR_FIELD(actor, u8 **, ", "FIELD_ACTOR_FIELD(actor, u32 *, ");
+    } else if src_path.ends_with("update_field_actor_commands.c") {
+        s3 = s3
+            .replace("FIELD_ACTOR_FIELD(actor, void **, ", "FIELD_ACTOR_FIELD(actor, u32 *, ")
+            .replace("temp_r0_20 = CreateSpriteFromTable_4((M2C_UNK)descriptor_ip, sprite_resource_id,\n                                         animation_id, call_x);",
+                     "temp_r0_20 = CreateSpriteFromTable((M2C_UNK)descriptor_ip, sprite_resource_id, animation_id, call_x, (s32)(var_r0_10 << 8) >> 0x10, FIELD_ACTOR_FIELD(actor, u8 *, actor_id) * 0x10, FIELD_ACTOR_FIELD(actor, u8 *, actor_id), 0x4410D0, command_base);")
+            .replace("asm volatile(\"str %0, [sp, #0]\" : \"+r\"(stack_r0) : : \"memory\");\n", "")
+            .replace("asm volatile(\"str %0, [sp, #4]\" : \"+r\"(stack_r0) : : \"memory\");\n", "")
+            .replace("asm volatile(\"str %0, [sp, #8]\" : \"+r\"(stack_r0) : : \"memory\");\n", "")
+            .replace("asm volatile(\"str %0, [sp, #12]\" : \"+r\"(stack_r0) : : \"memory\");\n", "")
+            .replace("asm volatile(\"str %0, [sp, #16]\" : \"+r\"(stack_r0) : : \"memory\");\n", "");
+    } else if src_path.ends_with("move_event_camera.c") {
+        s3 = s3.replace(
+            "asm volatile(\"ldrb %0, [%1]\"\n                   : \"=r\"(current_step)\n                   : \"r\"(current_step_ptr));",
+            "current_step = *current_step_ptr;",
+        );
+    } else if src_path.ends_with("queue_pilot_portrait_graphics.c") {
+        s3 = s3
+            .replace("BiosLz77ToWram(*(void **)portrait_resource", "BiosLz77ToWram(*(u32 *)portrait_resource")
+            .replace("BiosLz77ToWram(*(void **)(portrait_resource + 4)", "BiosLz77ToWram(*(u32 *)(portrait_resource + 4)")
+            .replace("alt_value = *(void **)alt_offset;", "alt_value = (void *)(uintptr_t)*(u32 *)alt_offset;");
+    } else if src_path.ends_with("draw_window_text.c") {
+        s3 = s3.replace(
+            "                                            asm volatile(\n                                                \".macro blt target\\n\\t\"\n                                                \".purgem blt\\n\\t\"\n                                                \".short 0xdbd3\\n\\t\"\n                                                \".endm\");\n",
+            "",
+        );
+    } else if src_path.ends_with("set_sprite_animation.c") {
+        s3 = s3.replace(
+            "    s32 zero = 0;\n",
+            "    if (!sprite) return;\n    s32 zero = 0;\n",
+        );
+    } else if src_path.ends_with("update_field_actor_sprite_positions.c") {
+        s3 = s3.replace(
+            "if ((actor->flags & FIELD_ACTOR_ACTIVE) != 0) {",
+            "if ((actor->flags & FIELD_ACTOR_ACTIVE) != 0 && actor->sprite != 0) {",
+        );
+    } else if src_path.ends_with("event_show_world_map_structure_appearance.c") {
+        s3 = s3
+            .replace(
+                "appearance_sprites_check->dust->flags",
+                "((struct WorldMapStructureSpriteOffsetView *)(uintptr_t)appearance_sprites_check->dust)->flags",
+            )
+            .replace(
+                "((struct WorldMapStructureAppearanceSprites *)0x02031940)->dust->flags",
+                "((struct WorldMapStructureSpriteOffsetView *)(uintptr_t)((struct WorldMapStructureAppearanceSprites *)0x02031940)->dust)->flags",
+            )
+            .replace(
+                "appearance_sprites_base->structure->flags",
+                "((struct WorldMapStructureSpriteOffsetView *)(uintptr_t)appearance_sprites_base->structure)->flags",
+            )
+            .replace(
+                "appearance_sprites_for_wait->structure->flags",
+                "((struct WorldMapStructureSpriteOffsetView *)(uintptr_t)appearance_sprites_for_wait->structure)->flags",
+            );
+    }
+
+    if src_path.to_string_lossy().contains("/events/commands/") {
+        s3 = s3
+            .replace("extern void *gEventScriptStarts[];", "extern u32 gEventScriptStarts[];")
+            .replace("*(s32 **)0x020314A0 =", "*(u32 *)0x020314A0 = (u32)(uintptr_t)")
+            .replace("*(struct FieldActor **)0x02032990 =", "*(u32 *)0x02032990 = (u32)(uintptr_t)")
+            .replace("*(void **)0x02032990 =", "*(u32 *)0x02032990 = (u32)(uintptr_t)")
+            .replace("*(void **)0x02032994 =", "*(u32 *)0x02032994 = (u32)(uintptr_t)")
+            .replace("*(u8 **)0x02032990", "((u8 *)(uintptr_t)*(u32 *)0x02032990)")
+            .replace("void **portrait_sprite_address = (void **)0x02031744;", "u32 *portrait_sprite_address = (u32 *)0x02031744;")
+            .replace("DestroySprite(*portrait_sprite_address);", "DestroySprite((void *)(uintptr_t)*portrait_sprite_address);")
+            .replace("*(s32 **)0x020314A0", "((s32 *)(uintptr_t)*(u32 *)0x020314A0)")
+            .replace("*(struct FieldActor **)FIELD_CONTROLLED_ACTOR_POINTER_RAM", "((struct FieldActor *)(uintptr_t)*(u32 *)FIELD_CONTROLLED_ACTOR_POINTER_RAM)")
+            .replace("*(struct FieldActor **)0x02032990", "((struct FieldActor *)(uintptr_t)*(u32 *)0x02032990)")
+            .replace("*(struct S **)0x02032990", "((struct S *)(uintptr_t)*(u32 *)0x02032990)")
+            .replace("*(s32 **)offset", "((s32 *)(uintptr_t)*(u32 *)offset)")
+            .replace("*(struct EventActorConditionCommand **)offset", "((struct EventActorConditionCommand *)(uintptr_t)*(u32 *)offset)")
+            .replace("*(struct EventPlayerRectCommand **)offset", "((struct EventPlayerRectCommand *)(uintptr_t)*(u32 *)offset)")
+            .replace("*(struct EventFieldActorBehaviorCommand **)offset", "((struct EventFieldActorBehaviorCommand *)(uintptr_t)*(u32 *)offset)")
+            .replace("*(u8 **)offset", "((u8 *)(uintptr_t)*(u32 *)offset)")
+            .replace("*(u8 *)((s32)*cursor + 1)", "*((u8 *)*cursor + 1)");
+    }
 
     let mut final_src = String::with_capacity(s3.len() + 64);
-    final_src.push_str("void native_dma_exec(int channel);\n");
+    final_src.push_str("#include <stdint.h>\nvoid native_dma_exec(int channel);\n");
     final_src.push_str(&s3);
 
     fs::create_dir_all(dst_path.parent().unwrap()).unwrap();
@@ -258,10 +695,57 @@ fn collect_hex_data_symbols(src: &str, out: &mut BTreeMap<String, String>) {
     }
 }
 
+/// Strip C `/* ... */` and `// ...` comments for reliable declaration scanning.
+fn strip_comments(src: &str) -> String {
+    let mut out = String::with_capacity(src.len());
+    let b = src.as_bytes();
+    let mut i = 0;
+    let mut in_str = false;
+    while i < b.len() {
+        if in_str {
+            out.push(b[i] as char);
+            if b[i] == b'\\' && i + 1 < b.len() {
+                i += 1;
+                out.push(b[i] as char);
+            } else if b[i] == b'"' {
+                in_str = false;
+            }
+            i += 1;
+            continue;
+        }
+        if b[i] == b'"' {
+            in_str = true;
+            out.push('"');
+            i += 1;
+        } else if i + 1 < b.len() && b[i] == b'/' && b[i + 1] == b'*' {
+            i += 2;
+            while i + 1 < b.len() && !(b[i] == b'*' && b[i + 1] == b'/') {
+                i += 1;
+            }
+            i = (i + 2).min(b.len());
+            out.push(' ');
+        } else if i + 1 < b.len() && b[i] == b'/' && b[i + 1] == b'/' {
+            i += 2;
+            while i < b.len() && b[i] != b'\n' {
+                i += 1;
+            }
+        } else {
+            out.push(b[i] as char);
+            i += 1;
+        }
+    }
+    out
+}
+
 /// Detect the actual ELF symbol emitted by a `.c` file for a given function name.
 fn detect_defined_symbol(src: &str, func_name: &str) -> Option<String> {
-    // Normalize whitespace/newlines to handle multi-line prototypes and definitions.
-    let collapsed = src.replace('\n', " ");
+    let cleaned = strip_comments(src);
+    let no_pp: String = cleaned
+        .lines()
+        .filter(|l| !l.trim_start().starts_with('#'))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let collapsed = no_pp.replace('\n', " ");
     let pattern = format!("{func_name}(");
     let mut search_from = 0;
     let mut has_plain_def = false;
@@ -277,7 +761,13 @@ fn detect_defined_symbol(src: &str, func_name: &str) -> Option<String> {
                 .map(|p| p + 1)
                 .unwrap_or(0);
             let prefix = collapsed[stmt_start..idx].trim();
-            if !prefix.starts_with("extern ") && !prefix.contains('=') && !prefix.is_empty() {
+            let first_tok = prefix.split_whitespace().next().unwrap_or("");
+            if !prefix.starts_with("extern ")
+                && !prefix.contains('=')
+                && !prefix.contains('(')
+                && !prefix.is_empty()
+                && !matches!(first_tok, "if" | "else" | "while" | "for" | "switch" | "return" | "case")
+            {
                 // Find end of this declaration/signature (`;` or `{`)
                 if let Some(rel_end) = collapsed[idx..].find(|c| c == ';' || c == '{') {
                     let sig = &collapsed[idx..idx + rel_end];
@@ -341,6 +831,9 @@ fn main() {
         "task_scheduler.c",
         "audio_stubs.c",
         "native_overrides.c",
+        "sram_and_menus.c",
+        "field_shims.c",
+        "battle_shims.c",
     ];
     let mut shim_texts = Vec::new();
     for f in &shim_files {
@@ -446,12 +939,20 @@ fn main() {
         (0x08092D80, "func_08092D80"), // RunIdleTask
         (0x08092E94, "func_08092E94"), // StartMusicPlayerPlayback
         (0x08092FD0, "func_08092FD0"), // RequestAudioVSyncState
+        (0x08094110, "WriteSaveBlock6"),
         (0x0809A0B0, "func_0809A0B0"), // RunGameStateMachine
+        (0x080ECBBC, "func_080ECBBC"), // WriteSram
     ];
     for (addr, sym) in explicit_entries {
         rom_table_entries.insert(*addr, (*sym).to_string());
+        let f8 = format!("func_{addr:08X}");
         let f7 = format!("func_{addr:X}");
-        func_aliases.entry(f7).or_insert_with(|| (*sym).to_string());
+        if f8 != *sym {
+            func_aliases.entry(f8).or_insert_with(|| (*sym).to_string());
+        }
+        if f7 != *sym {
+            func_aliases.entry(f7).or_insert_with(|| (*sym).to_string());
+        }
     }
 
     // 4. Write implicit linker script OUT_DIR/gba_symbols.ld
@@ -488,7 +989,8 @@ fn main() {
     table_src.push_str("    }\n}\n");
     fs::write(&rom_table_path, table_src).unwrap();
 
-    // 6. Compile native shims + generated ROM table
+    // 6. Compile native shims + preprocessed decomp C files into a single archive
+    //    so all mutual references resolve cleanly in one static library.
     let mut shims_build = cc::Build::new();
     shims_build
         .include(&shims_dir)
@@ -497,28 +999,37 @@ fn main() {
         .file(shims_dir.join("task_scheduler.c"))
         .file(shims_dir.join("audio_stubs.c"))
         .file(shims_dir.join("native_overrides.c"))
+        .file(shims_dir.join("sram_and_menus.c"))
+        .file(shims_dir.join("field_shims.c"))
+        .file(shims_dir.join("battle_shims.c"))
         .file(&rom_table_path)
         .flag("-std=gnu11")
         .flag("-O2")
         .flag("-fPIC")
         .flag("-Wall")
-        .flag("-Wextra")
-        .compile("zoids_shims");
+        .flag("-Wextra");
+    let shim_objs = shims_build.compile_intermediates();
 
-    // 7. Compile preprocessed decomp C files with K&R/C89 flags
     let mut decomp_build = cc::Build::new();
     decomp_build
         .include(&tools_out)
         .include(&src_out)
         .flag("-std=gnu89")
         .flag("-fpermissive")
+        .flag("-Wno-int-conversion")
         .flag("-O2")
         .flag("-fPIC")
         .flag("-w");
     for file in &preprocessed_c_files {
         decomp_build.file(file);
     }
-    decomp_build.compile("zoids_decomp");
+    let decomp_objs = decomp_build.compile_intermediates();
+
+    let mut combined = cc::Build::new();
+    for obj in shim_objs.iter().chain(decomp_objs.iter()) {
+        combined.object(obj);
+    }
+    combined.compile("zoids_native");
 
     println!("cargo:rustc-link-lib=m");
     println!("cargo:rustc-link-arg=-Wl,{}", ld_path.display());

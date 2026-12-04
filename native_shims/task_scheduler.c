@@ -45,17 +45,7 @@ extern ucontext_t g_host_ctx;
 extern ucontext_t g_game_ctx;
 
 extern void RunIdleTask(void) asm("func_08092D80");
-extern void RunTaskSlot1(void) asm("func_08092C9C");
-extern void RunTaskSlot2(void) asm("func_08092CA8");
-extern void RunTaskSlot3(void) asm("func_08092CB4");
-extern void RunTaskSlot4(void) asm("func_08092CC0");
-extern void RunTaskSlot5(void) asm("func_08092CCC");
-extern void RunTaskSlot6(void) asm("func_08092CD8");
-extern void RunTaskSlot7(void) asm("func_08092CE4");
-extern void RunTaskSlot8(void) asm("func_08092CF0");
-extern void RunTaskSlot9(void) asm("func_08092CFC");
-extern void RunTaskSlot10(void) asm("func_08092D08");
-extern void RunTaskSlot11(void) asm("func_08092D14");
+extern s32 CallFunctionR1(uintptr_t, uintptr_t) asm("func_080ECD60");
 
 extern void HandleVBlank(void) asm("func_08092410");
 extern void UpdateLinkDriverPackets(void) asm("func_08092834");
@@ -67,8 +57,58 @@ struct NativeTaskFiber {
 };
 
 static struct NativeTaskFiber g_task_fibers[NATIVE_TASK_CONTEXT_COUNT];
+static uintptr_t g_native_task_fn[NATIVE_TASK_CONTEXT_COUNT];
 static ucontext_t g_sched_ctx;
 static int g_current_slot = -1;
+
+void StartTask(u8 task_slot, uintptr_t function) asm("func_08092D8C");
+void StartTaskWithArgument(s32 task_slot, uintptr_t function, s32 argument) asm("func_08092D9C");
+void StopTask(u8 task_slot) asm("func_08092E0C");
+void InitializeTasks(void) asm("func_08092D20");
+void RunScheduledTasks(void) asm("func_080ED174");
+void YieldTaskForUpdates(s32 updates) asm("func_080ED17C");
+void WaitForFrameUpdates(u8 requested_frames) asm("func_0809223C");
+
+void RunTaskEntry(s32 task_slot) asm("func_08092C68");
+void RunTaskEntry(s32 task_slot) {
+    u8 slot = (u8)task_slot;
+    if (slot >= 1 && slot < NATIVE_TASK_CONTEXT_COUNT) {
+        u32 *task_functions = (u32 *)GBA_PTR(TASK_FUNCTIONS_ADDR);
+        s32 *task_arguments = (s32 *)GBA_PTR(TASK_ARGUMENTS_ADDR);
+        uintptr_t fn = g_native_task_fn[slot];
+        if (fn == 0) {
+            fn = (uintptr_t)task_functions[slot - 1];
+        }
+        CallFunctionR1((uintptr_t)task_arguments[slot - 1], fn);
+    }
+    StopTask(*(u8 *)GBA_PTR(CURRENT_TASK_SLOT));
+    for (;;) {
+        YieldTaskForUpdates(1);
+    }
+}
+
+void RunTaskSlot1(void) asm("func_08092C9C");
+void RunTaskSlot1(void) { RunTaskEntry(1); }
+void RunTaskSlot2(void) asm("func_08092CA8");
+void RunTaskSlot2(void) { RunTaskEntry(2); }
+void RunTaskSlot3(void) asm("func_08092CB4");
+void RunTaskSlot3(void) { RunTaskEntry(3); }
+void RunTaskSlot4(void) asm("func_08092CC0");
+void RunTaskSlot4(void) { RunTaskEntry(4); }
+void RunTaskSlot5(void) asm("func_08092CCC");
+void RunTaskSlot5(void) { RunTaskEntry(5); }
+void RunTaskSlot6(void) asm("func_08092CD8");
+void RunTaskSlot6(void) { RunTaskEntry(6); }
+void RunTaskSlot7(void) asm("func_08092CE4");
+void RunTaskSlot7(void) { RunTaskEntry(7); }
+void RunTaskSlot8(void) asm("func_08092CF0");
+void RunTaskSlot8(void) { RunTaskEntry(8); }
+void RunTaskSlot9(void) asm("func_08092CFC");
+void RunTaskSlot9(void) { RunTaskEntry(9); }
+void RunTaskSlot10(void) asm("func_08092D08");
+void RunTaskSlot10(void) { RunTaskEntry(10); }
+void RunTaskSlot11(void) asm("func_08092D14");
+void RunTaskSlot11(void) { RunTaskEntry(11); }
 
 static void (*const g_slot_trampolines[NATIVE_TASK_CONTEXT_COUNT])(void) = {
     RunIdleTask,
@@ -88,6 +128,7 @@ static void (*const g_slot_trampolines[NATIVE_TASK_CONTEXT_COUNT])(void) = {
 void native_scheduler_init(void) {
     for (int i = 0; i < NATIVE_TASK_CONTEXT_COUNT; i++) {
         g_task_fibers[i].initialized = 0;
+        g_native_task_fn[i] = 0;
     }
     g_current_slot = -1;
 }
@@ -98,13 +139,6 @@ void native_vblank_yield(void) {
     }
 }
 
-void StartTaskWithArgument(s32 task_slot, s32 function, s32 argument) asm("func_08092D9C");
-void StopTask(u8 task_slot) asm("func_08092E0C");
-void InitializeTasks(void) asm("func_08092D20");
-void RunScheduledTasks(void) asm("func_080ED174");
-void YieldTaskForUpdates(s32 updates) asm("func_080ED17C");
-void WaitForFrameUpdates(u8 requested_frames) asm("func_0809223C");
-
 void InitializeTasks(void) {
     struct NativeTaskContext *contexts = (struct NativeTaskContext *)GBA_PTR(TASK_CONTEXTS_ADDR);
     for (int i = 0; i < NATIVE_TASK_CONTEXT_COUNT; i++) {
@@ -113,12 +147,17 @@ void InitializeTasks(void) {
         contexts[i].saved_sp = 0xFFFFFFFFu;
         contexts[i].resume_pc = 0xFFFFFFFFu;
         g_task_fibers[i].initialized = 0;
+        g_native_task_fn[i] = 0;
     }
     *(u32 *)GBA_PTR(CURRENT_TASK_PTR) = TASK_CONTEXTS_ADDR;
-    StartTaskWithArgument(0, (s32)0x08092D81u, 0);
+    StartTaskWithArgument(0, (uintptr_t)0x08092D81u, 0);
 }
 
-void StartTaskWithArgument(s32 task_slot, s32 function, s32 argument) {
+void StartTask(u8 task_slot, uintptr_t function) {
+    StartTaskWithArgument(task_slot, function, 0);
+}
+
+void StartTaskWithArgument(s32 task_slot, uintptr_t function, s32 argument) {
     u8 slot = (u8)task_slot;
     if (slot >= NATIVE_TASK_CONTEXT_COUNT) {
         return;
@@ -128,6 +167,7 @@ void StartTaskWithArgument(s32 task_slot, s32 function, s32 argument) {
     u32 *task_functions = (u32 *)GBA_PTR(TASK_FUNCTIONS_ADDR);
     u32 *task_arguments = (u32 *)GBA_PTR(TASK_ARGUMENTS_ADDR);
 
+    g_native_task_fn[slot] = function;
     if (slot != 0) {
         contexts[slot].saved_sp = (u32)slot * NATIVE_TASK_STACK_BYTES + 0x03000E68u;
         task_functions[slot - 1] = (u32)function;
@@ -153,6 +193,7 @@ void StopTask(u8 task_slot) {
     contexts[task_slot].saved_sp = 0xFFFFFFFFu;
     contexts[task_slot].resume_pc = 0xFFFFFFFFu;
     g_task_fibers[task_slot].initialized = 0;
+    g_native_task_fn[task_slot] = 0;
 }
 
 static void task_fiber_trampoline(int slot) {

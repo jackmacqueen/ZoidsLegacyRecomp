@@ -180,8 +180,13 @@ s32 DivideSigned32(s32 a, s32 b) {
     return (b == 0) ? 0 : (a / b);
 }
 
-s32 ModSigned32(s32 a, s32 b) asm("func_080ECE54");
+s32 ModSigned32(s32 a, s32 b) asm("func_080ECE30");
 s32 ModSigned32(s32 a, s32 b) {
+    return (b == 0) ? 0 : (a % b);
+}
+
+s32 ModSigned32_alt(s32 a, s32 b) asm("func_080ECE54");
+s32 ModSigned32_alt(s32 a, s32 b) {
     return (b == 0) ? 0 : (a % b);
 }
 
@@ -201,12 +206,65 @@ u32 MultiplyUnsigned32High(u32 a, u32 b) {
     return (u32)(((uint64_t)a * (uint64_t)b) >> 32);
 }
 
+s32 CompareStrings(uintptr_t left_addr, uintptr_t right_addr) {
+    if (!is_valid_gba_ptr(left_addr) || !is_valid_gba_ptr(right_addr)) {
+        return 0;
+    }
+    const u8 *left = (const u8 *)left_addr;
+    const u8 *right = (const u8 *)right_addr;
+    while (*left && *left == *right) {
+        left++;
+        right++;
+    }
+    return (s32)*left - (s32)*right;
+}
+
 /* Deterministic 15-bit GBA LCG matching the IWRAM RNG routine at 0x03000930 / 0x080005AC */
 static u32 g_rng_state = 0x12345678u;
 
 static s32 native_iwram_rng_step(void) {
     g_rng_state = g_rng_state * 0x41C64E6Du + 0x00006073u;
     return (s32)((g_rng_state >> 16) & 0x7FFFu);
+}
+
+extern void native_mark_sram_dirty(void);
+
+/* IWRAM SRAM read & verify thunks installed by InitSramAccess (0x03006AB1 / 0x03006A11) */
+static s32 native_sram_read(uintptr_t src, uintptr_t dst, uintptr_t len) {
+    if (!is_valid_gba_ptr(src) || !is_valid_gba_ptr(dst) || len > GBA_SRAM_SIZE) {
+        return 1;
+    }
+    memcpy((void *)dst, (const void *)src, (size_t)len);
+    return 0;
+}
+
+static s32 native_sram_verify(uintptr_t src, uintptr_t dst, uintptr_t len) {
+    if (!is_valid_gba_ptr(dst) || len > GBA_SRAM_SIZE) {
+        return 1;
+    }
+    if (src == 0) {
+        return 0;
+    }
+    if (!is_valid_gba_ptr(src)) {
+        return 1;
+    }
+    return memcmp((const void *)src, (const void *)dst, (size_t)len) == 0 ? 0 : 1;
+}
+
+void func_080ECBBC(uintptr_t src, uintptr_t dst, u32 len) {
+    if (!is_valid_gba_ptr(dst) || len > GBA_SRAM_SIZE) {
+        return;
+    }
+    if (src == 0) {
+        memset((void *)dst, 0xFF, (size_t)len);
+    } else if (is_valid_gba_ptr(src)) {
+        memcpy((void *)dst, (const void *)src, (size_t)len);
+    } else {
+        return;
+    }
+    if (dst >= GBA_SRAM_BASE && dst < (GBA_SRAM_BASE + GBA_SRAM_SIZE)) {
+        native_mark_sram_dirty();
+    }
 }
 
 static void *resolve_callback(uintptr_t addr_or_fn) {
@@ -221,6 +279,13 @@ static void *resolve_callback(uintptr_t addr_or_fn) {
     /* IWRAM RNG routine copied from 0x080005AC -> 0x03000930 */
     if ((addr32 & ~1u) == 0x03000930u || (addr32 & ~1u) == 0x080005ACu) {
         return (void *)native_iwram_rng_step;
+    }
+    /* IWRAM SRAM read & verify routines copied by InitSramAccess */
+    if ((addr32 & ~1u) == 0x03006AB0u) {
+        return (void *)native_sram_read;
+    }
+    if ((addr32 & ~1u) == 0x03006A10u) {
+        return (void *)native_sram_verify;
     }
     return native_lookup_rom_func(addr32);
 }

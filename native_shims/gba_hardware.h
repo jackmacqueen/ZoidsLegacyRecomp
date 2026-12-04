@@ -75,6 +75,8 @@ const uint8_t *native_get_vram(void);
 const uint16_t *native_get_palette(void);
 const uint8_t *native_get_oam(void);
 const uint8_t *native_get_io(void);
+const uint8_t *native_get_ewram(void);
+const uint8_t *native_get_iwram(void);
 uint64_t native_get_frame_count(void);
 int native_is_rom_loaded(void);
 

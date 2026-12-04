@@ -26,10 +26,14 @@ extern void InitScanlineEvents(void) asm("func_0809256C");
 extern void DisableDisplayWindows(void) asm("func_0809534C");
 extern void LoadCompressedPalette(uintptr_t, uintptr_t, uintptr_t) asm("func_0809A1BC");
 extern void ResetWindowTextLists(void) asm("func_08098804");
-extern void QueueTilemapCopy(uintptr_t, uintptr_t, u16, u16) asm("func_08095254");
-extern void ReserveWindowTile(u16) asm("func_0809795C");
+extern void QueueTilemapCopy(uintptr_t, uintptr_t, u16, u16);
+extern void ReserveWindowTile(u16);
 extern void ResetEquipmentStatBufferDepth(void) asm("func_080E6690");
 extern void RunIntro(void) asm("func_0809B180");
+extern void RunLoadGame(void) asm("func_0809C1D4");
+extern void RunTitleMenu(void) asm("func_0809BB74");
+extern void QueueCopy(uintptr_t, uintptr_t, u16);
+extern void SetSpriteAnimation(void *, s32);
 
 /* --------------------------------------------------------------------------
  * 1. SeedLibcRandom (fixes 64-bit ROM pointer read at 0x087F3128)
@@ -312,6 +316,35 @@ void SortActiveSprites(void) {
     }
 }
 
+static u32 oam_shape_size_bits(s16 w, s16 h) {
+    /* Returns ((attr1_size << 14) << 16) | (attr0_shape << 14) */
+    switch (w) {
+    case 8:
+        if (h == 8)  return 0x00000000u;
+        if (h == 16) return 0x00008000u;
+        if (h == 32) return 0x40008000u;
+        break;
+    case 16:
+        if (h == 8)  return 0x00004000u;
+        if (h == 16) return 0x40000000u;
+        if (h == 32) return 0x80008000u;
+        break;
+    case 32:
+        if (h == 8)  return 0x40004000u;
+        if (h == 16) return 0x80004000u;
+        if (h == 32) return 0x80000000u;
+        if (h == 64) return 0xC0008000u;
+        break;
+    case 64:
+        if (h == 32) return 0xC0004000u;
+        if (h == 64) return 0xC0000000u;
+        break;
+    default:
+        break;
+    }
+    return 0x00000000u;
+}
+
 void UpdateSpritesAndBuildOam(void) asm("func_080946A0");
 void UpdateSpritesAndBuildOam(void) {
     struct NativeSprite *pool = (struct NativeSprite *)GBA_PTR(0x03003FE4u);
@@ -325,35 +358,207 @@ void UpdateSpritesAndBuildOam(void) {
 
     u32 oam_cursor = 0x0300027Cu;
     u32 oam_end = 0x0300067Cu;
+    u8 matrix_idx = 0;
     u32 *active = (u32 *)GBA_PTR(0x03005BE4u);
     u8 count = *(volatile u8 *)GBA_PTR(0x03005DE4u);
+    s32 *cam = (s32 *)GBA_PTR(0x03000054u);
+    u8 frame_step = *(volatile u8 *)GBA_PTR(0x03000075u);
 
-    for (u8 i = 0; i < count && oam_cursor < oam_end; i++) {
+    for (u8 i = 0; i < count; i++) {
         struct NativeSprite *s = (struct NativeSprite *)GBA_PTR(active[i]);
-        if ((s->flags & 0x20000u) != 0 || s->scale == 0 || s->frame_table == 0 || s->animation_table == 0) {
-            continue;
+        u32 flags = s->flags;
+        u32 anim_entry = 0;
+        if (s->animation_table >= GBA_EWRAM_BASE) {
+            anim_entry = *(u32 *)GBA_PTR(s->animation_table + (u32)s->animation_id * 4u);
+            if (anim_entry < GBA_EWRAM_BASE) {
+                anim_entry = 0;
+            }
         }
-        u32 anim_entry = *(u32 *)GBA_PTR(s->animation_table + (u32)s->animation_id * 4u);
-        if (anim_entry == 0) continue;
-        s16 frame_id = *(s16 *)GBA_PTR(anim_entry + (u32)s->animation_step * 4u);
-        if (frame_id < 0) continue;
-        u32 frame_ptr = *(u32 *)GBA_PTR(s->frame_table + (u32)frame_id * 4u);
-        if (frame_ptr == 0) continue;
-        s16 *pieces = (s16 *)GBA_PTR(frame_ptr);
-        for (int p = 0; pieces[p] != -1 && oam_cursor < oam_end; p += 3) {
-            s32 px = (s32)s->x + (s32)pieces[p];
-            s32 py = (s32)s->y + (s32)pieces[p + 1];
-            u16 attr_raw = (u16)pieces[p + 2];
-            if (px < -64 || px > 240 || py < -64 || py > 160) continue;
-            u16 attr0 = (u16)(((u16)py & 0xFFu) | ((attr_raw & 0xC000u)));
-            u16 attr1 = (u16)(((u16)px & 0x1FFu) | ((attr_raw & 0x3000u) << 2));
-            u16 attr2 = (u16)((((u16)s->tile_offset + (attr_raw & 0x3FFu)) & 0x3FFu) |
-                              ((u16)s->palette_bank << 12));
-            u16 *oam = (u16 *)GBA_PTR(oam_cursor);
-            oam[0] = attr0;
-            oam[1] = attr1;
-            oam[2] = attr2;
-            oam_cursor += 8u;
+        u32 anim_cmd_addr = anim_entry ? (anim_entry + (u32)s->animation_step * 4u) : 0;
+        int stop_flag = 0;
+
+        if ((flags & 0x20000u) == 0 &&
+            (!(flags & 0x200000u) || (*(volatile u32 *)GBA_PTR(0x03000078u) & 0x20u)) &&
+            s->scale != 0 && s->frame_table >= GBA_EWRAM_BASE && anim_cmd_addr >= GBA_EWRAM_BASE) {
+            s16 frame_id = *(s16 *)GBA_PTR(anim_cmd_addr);
+            u32 frame_ptr = (frame_id >= 0) ? *(u32 *)GBA_PTR(s->frame_table + (u32)frame_id * 4u) : 0u;
+            if (frame_ptr < GBA_EWRAM_BASE) {
+                stop_flag = 1;
+                frame_ptr = 0u;
+            }
+            s16 *pieces = frame_ptr ? (s16 *)GBA_PTR(frame_ptr) : NULL;
+            u16 dyn_tile_off = 0;
+
+            while (pieces && pieces[0] != -1 && oam_cursor < oam_end) {
+                s16 pw = pieces[4]; /* +0x08 */
+                s16 ph = pieces[5]; /* +0x0A */
+                s16 psx = pieces[6]; /* +0x0C */
+                s16 psy = pieces[7]; /* +0x0E */
+                u8 attr_byte11 = *((const u8 *)pieces + 0x11);
+
+                s32 px = pieces[2]; /* +0x04 */
+                s32 py = pieces[3]; /* +0x06 */
+
+                int use_affine = (s->rotation != 0) || (s->scale != 0x100) || (psx != 0x100) || (psy != 0x100);
+                s16 box_w = pw;
+                s16 box_h = ph;
+
+                if (use_affine) {
+                    s32 cx = (pw >> 1) + px;
+                    s32 cy = (ph >> 1) + py;
+                    if (s->scale != 0x100) {
+                        cx = (cx * s->scale) >> 8;
+                        cy = (cy * s->scale) >> 8;
+                    }
+                    if (s->rotation == 0) {
+                        px = cx - (pw >> 1);
+                        py = cy - (ph >> 1);
+                    } else {
+                        s32 sv = Sin256(s->rotation);
+                        s32 cv = Cos256(s->rotation);
+                        s32 rx = (cx * cv - cy * sv) >> 8;
+                        s32 ry = (cx * sv + cy * cv) >> 8;
+                        px = rx - (pw >> 1);
+                        py = ry - (ph >> 1);
+                    }
+                    if (flags & 0x80000u) {
+                        px -= (pw >> 1);
+                        py -= (ph >> 1);
+                        box_w = (s16)(pw * 2);
+                        box_h = (s16)(ph * 2);
+                    }
+                } else {
+                    box_w = (s16)(pw * 2);
+                    box_h = (s16)(ph * 2);
+                }
+
+                if (!use_affine) {
+                    if (flags & 0x8000u)  px = -px - pw;
+                    if (flags & 0x10000u) py = -py - ph;
+                } else {
+                    if (flags & 0x8000u)  px = -px - box_w;
+                    if (flags & 0x10000u) py = -py - box_h;
+                }
+
+                s32 screen_x = (s16)px + (s16)s->x + (s16)s->offset_x;
+                s32 screen_y = (s16)py + (s16)s->y + (s16)s->offset_y;
+
+                if (flags & 0x1000u) {
+                    u32 cam_idx = (flags & 0x6000u) >> 13;
+                    screen_x -= (cam[cam_idx * 2] >> 8);
+                    screen_y -= (cam[cam_idx * 2 + 1] >> 8);
+                }
+
+                if (screen_x > -box_w && screen_y > -box_h && screen_x < 240 && screen_y < 160) {
+                    u32 oam01 = (u32)((screen_y & 0xFF) | (flags & 0xC00u)) |
+                                ((u32)attr_byte11 << 8) |
+                                ((u32)(screen_x & 0x1FF) << 16) |
+                                oam_shape_size_bits(pw, ph);
+                    if ((*(volatile u8 *)GBA_PTR(0x03005F70u) & 0x80u) ||
+                        *(volatile u8 *)GBA_PTR(0x02032B9Cu) != 0) {
+                        oam01 |= 0x1000u;
+                    }
+
+                    u32 flip_bits = *((const u8 *)pieces + 2);
+                    flip_bits ^= (flags & 0x18000u) >> 15;
+
+                    if (!use_affine) {
+                        oam01 |= (flip_bits & 3u) << 28;
+                    } else if (matrix_idx < 32) {
+                        s32 sv = Sin256(s->rotation);
+                        s32 cv = Cos256(s->rotation);
+                        s32 sx_f = s->scale * psx;
+                        s32 sy_f = s->scale * psy;
+                        s16 pa = (sx_f != 0) ? (s16)BiosDiv(cv << 16, (flip_bits & 1u) ? -sx_f : sx_f) : 0x100;
+                        s16 pb = (sx_f != 0) ? (s16)BiosDiv((-sv) << 16, (flip_bits & 1u) ? -sx_f : sx_f) : 0;
+                        s16 pc = (sy_f != 0) ? (s16)BiosDiv(sv << 16, (flip_bits & 2u) ? -sy_f : sy_f) : 0;
+                        s16 pd = (sy_f != 0) ? (s16)BiosDiv(cv << 16, (flip_bits & 2u) ? -sy_f : sy_f) : 0x100;
+                        u16 *mat_oam = (u16 *)GBA_PTR(0x0300027Cu + (u32)matrix_idx * 32u);
+                        mat_oam[3]  = (u16)pa;
+                        mat_oam[7]  = (u16)pb;
+                        mat_oam[11] = (u16)pc;
+                        mat_oam[15] = (u16)pd;
+                        oam01 |= ((u32)matrix_idx << 25) | ((flags & 0x80000u) ? 0x300u : 0x100u);
+                        matrix_idx++;
+                    }
+
+                    *(u32 *)GBA_PTR(oam_cursor) = oam01;
+                    u16 attr2;
+                    if ((flags & 0x400000u) == 0) {
+                        attr2 = (u16)((s->tile_offset + (u16)pieces[0]) |
+                                      ((u16)s->palette_bank << 12) |
+                                      ((u16)(flags & 0xC0u) << 4));
+                    } else {
+                        if (s->frame_timer == 0 || (flags & 0x800000u) != 0) {
+                            u32 src_gfx = s->graphics + ((u32)(u16)pieces[0] << 5);
+                            u32 dst_vram = 0x06010000u + ((u32)(s->tile_offset + dyn_tile_off) << 5);
+                            s32 area = (s32)pw * (s32)ph;
+                            if (area < 0) area += 0x3F;
+                            u16 halfwords = (u16)((u32)(area >> 6) << 5);
+                            QueueCopy(src_gfx, dst_vram, halfwords);
+                        }
+                        attr2 = (u16)((s->tile_offset + dyn_tile_off) |
+                                      ((u16)s->palette_bank << 12) |
+                                      ((u16)(flags & 0xC0u) << 4));
+                    }
+                    *(u16 *)GBA_PTR(oam_cursor + 4u) = attr2;
+                    if (flags & 0x100000u) {
+                        oam_cursor += 8u;
+                        if (oam_cursor < oam_end) {
+                            *(u32 *)GBA_PTR(oam_cursor) = oam01 | 0x0800u;
+                            *(u16 *)GBA_PTR(oam_cursor + 4u) = attr2;
+                        }
+                    }
+                    oam_cursor += 8u;
+                } else {
+                    stop_flag = 1;
+                }
+
+                if (flags & 0x400000u) {
+                    s32 area = (s32)pw * (s32)ph;
+                    if (area < 0) area += 0x3F;
+                    dyn_tile_off = (u16)(dyn_tile_off + (u16)(area >> 6));
+                }
+                pieces += 10; /* 20 bytes per frame piece */
+            }
+        } else {
+            stop_flag = 1;
+        }
+
+        if (stop_flag == 0) {
+            s->flags &= ~0x800000u;
+        } else {
+            s->flags |= 0x800000u;
+        }
+
+        if ((s->flags & 8u) == 0 && anim_cmd_addr != 0) {
+            for (u8 step = 0; step < frame_step; step++) {
+                s->frame_timer++;
+                s16 dur = *(s16 *)GBA_PTR(anim_cmd_addr + 2u);
+                if (dur == (s16)s->frame_timer) {
+                    s16 next_frame = *(s16 *)GBA_PTR(anim_cmd_addr + 4u);
+                    if (next_frame != -1) {
+                        s->animation_step++;
+                        s->frame_timer = 0;
+                        anim_cmd_addr += 4u;
+                    } else {
+                        s->flags |= 4u;
+                        u32 mode = s->flags & 0x30u;
+                        if (mode == 0u) {
+                            s->flags &= ~1u;
+                        } else if (mode == 0x20u) {
+                            s->animation_step = 0;
+                            s->frame_timer = 0;
+                            anim_cmd_addr += 4u;
+                        } else if (mode == 0x30u) {
+                            SetSpriteAnimation(s, 0);
+                        } else {
+                            s->frame_timer = 0;
+                            anim_cmd_addr += 4u;
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -963,7 +1168,7 @@ void InitializeWindowGraphics(s32 bg_index, s32 char_block, s32 text_tile_offset
     for (u32 i = 0; i < 10u; i++) {
         u32 rec = 0x0200A8A0u + i * 0x4D0u;
         *(u32 *)GBA_PTR(rec) = 0;
-        *(u8 *)GBA_PTR(rec + 0x15u) = (u8)i;
+        *(u8 *)GBA_PTR(rec + 0x13u) = (u8)i;
     }
 
     u16 fill_half = (u16)(frame_tile_offset | *(u16 *)GBA_PTR(0x02021668u));
@@ -1069,6 +1274,9 @@ void RefreshWindowTilemaps(void) {
  * 9. RunGameStateMachine (Milestone 1: boots Intro, yields safely otherwise)
  * -------------------------------------------------------------------------- */
 void RunGameStateMachine(void) asm("func_0809A0B0");
+extern void RunOptionsMenu(void);
+extern void RunField(void);
+extern void RunBattle(void) asm("func_080BBA04");
 void RunGameStateMachine(void) {
     ResetEquipmentStatBufferDepth();
     *(u8 *)GBA_PTR(0x02030665u) = 0;
@@ -1079,11 +1287,21 @@ void RunGameStateMachine(void) {
         u32 mode = *(volatile u32 *)GBA_PTR(0x02021690u);
         if (mode == 0u) {
             RunIntro();
+        } else if (mode == 1u) {
+            RunTitleMenu();
+        } else if (mode == 2u) {
+            RunOptionsMenu();
+        } else if (mode == 3u) {
+            RunField();
+        } else if (mode == 9u) {
+            RunBattle();
+        } else if (mode == 17u) {
+            RunLoadGame();
         } else if (mode == 0xFFFFFFFFu) {
             YieldTaskForUpdates(1);
         } else {
             if (mode != last_unhandled_mode) {
-                fprintf(stderr, "[RunGameStateMachine] Mode %u reached (not yet linked in Milestone 1); idling.\n", mode);
+                fprintf(stderr, "[RunGameStateMachine] Mode %u reached (not yet linked); idling.\n", mode);
                 last_unhandled_mode = mode;
             }
             YieldTaskForUpdates(1);

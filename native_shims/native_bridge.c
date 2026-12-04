@@ -2,6 +2,8 @@
 #include "gba_hardware.h"
 
 #include <errno.h>
+#include <execinfo.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -30,6 +32,52 @@ static int g_hw_initialized = 0;
 static int g_rom_loaded = 0;
 static uint64_t g_frame_count = 0;
 static uint16_t g_pending_keyinput = 0x03FFu;
+static char g_sram_path[1024] = {0};
+static int g_sram_dirty = 0;
+
+void native_set_sram_path(const char *path) {
+    if (path && path[0] != '\0') {
+        snprintf(g_sram_path, sizeof(g_sram_path), "%s", path);
+    } else {
+        g_sram_path[0] = '\0';
+    }
+}
+
+void native_mark_sram_dirty(void) {
+    g_sram_dirty = 1;
+}
+
+void native_load_sram(void) {
+    memset(GBA_PTR(GBA_SRAM_BASE), 0xFF, GBA_SRAM_SIZE);
+    g_sram_dirty = 0;
+    if (g_sram_path[0] == '\0') {
+        return;
+    }
+    FILE *fp = fopen(g_sram_path, "rb");
+    if (!fp) {
+        return;
+    }
+    size_t nread = fread(GBA_PTR(GBA_SRAM_BASE), 1, GBA_SRAM_SIZE, fp);
+    fclose(fp);
+    if (nread > 0) {
+        fprintf(stderr, "[native_bridge] Loaded SRAM '%s' (%zu bytes)\n", g_sram_path, nread);
+    }
+}
+
+void native_flush_sram(void) {
+    if (!g_sram_dirty || g_sram_path[0] == '\0') {
+        g_sram_dirty = 0;
+        return;
+    }
+    FILE *fp = fopen(g_sram_path, "wb");
+    if (!fp) {
+        fprintf(stderr, "[native_bridge] Failed to save SRAM '%s': %s\n", g_sram_path, strerror(errno));
+        return;
+    }
+    fwrite(GBA_PTR(GBA_SRAM_BASE), 1, GBA_SRAM_SIZE, fp);
+    fclose(fp);
+    g_sram_dirty = 0;
+}
 
 #define MAIN_GAME_STACK_ADDR  (NATIVE_STACK_BASE)
 #define MAIN_GAME_STACK_SIZE  0x00080000u /* 512 KB */
@@ -52,10 +100,39 @@ static int map_fixed_region(uint32_t addr, size_t size, const char *name) {
     return 0;
 }
 
+uint32_t native_get_game_mode(void);
+
+static void segv_handler(int sig, siginfo_t *info, void *uctx) {
+    ucontext_t *uc = (ucontext_t *)uctx;
+    unsigned long rip = (unsigned long)uc->uc_mcontext.gregs[REG_RIP];
+    unsigned long rsp = (unsigned long)uc->uc_mcontext.gregs[REG_RSP];
+    unsigned long fault = (unsigned long)info->si_addr;
+    fprintf(stderr,
+            "\n[FATAL] sig=%d mode=%u fault_addr=0x%lx rip=0x%lx rsp=0x%lx frame=%llu\n",
+            sig, native_get_game_mode(), fault, rip, rsp, (unsigned long long)g_frame_count);
+    fflush(stderr);
+    void *bt[32];
+    int n = backtrace(bt, 32);
+    backtrace_symbols_fd(bt, n, STDERR_FILENO);
+    _exit(128 + sig);
+}
+
+static void install_crash_handler(void) {
+    struct sigaction sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.sa_sigaction = segv_handler;
+    sigemptyset(&sa.sa_mask);
+    sa.sa_flags = SA_SIGINFO | SA_RESETHAND;
+    sigaction(SIGSEGV, &sa, NULL);
+    sigaction(SIGILL, &sa, NULL);
+    sigaction(SIGABRT, &sa, NULL);
+}
+
 int native_hw_init(void) {
     if (g_hw_initialized) {
         return 0;
     }
+    install_crash_handler();
 
     if (map_fixed_region(NATIVE_STACK_BASE, NATIVE_STACK_SIZE, "STACKS") != 0) return -1;
     if (map_fixed_region(GBA_EWRAM_BASE, GBA_EWRAM_SIZE, "EWRAM") != 0) return -1;
@@ -238,6 +315,7 @@ int game_init(const char *rom_path) {
         return -1;
     }
     native_load_rom(rom_path);
+    native_load_sram();
     g_frame_count = 0;
 
     if (getcontext(&g_game_ctx) != 0) {
@@ -266,6 +344,9 @@ void game_tick(void) {
     if (swapcontext(&g_host_ctx, &g_game_ctx) != 0) {
         perror("[native_bridge] swapcontext tick");
     }
+    if (g_sram_dirty) {
+        native_flush_sram();
+    }
 }
 
 void native_set_keyinput(uint16_t keyinput) {
@@ -291,11 +372,26 @@ const uint8_t *native_get_io(void) {
     return (const uint8_t *)GBA_PTR(GBA_IO_BASE);
 }
 
+const uint8_t *native_get_ewram(void) {
+    return (const uint8_t *)GBA_PTR(GBA_EWRAM_BASE);
+}
+
+const uint8_t *native_get_iwram(void) {
+    return (const uint8_t *)GBA_PTR(GBA_IWRAM_BASE);
+}
+
 uint64_t native_get_frame_count(void) {
     return g_frame_count;
 }
 
 int native_is_rom_loaded(void) {
     return g_rom_loaded;
+}
+
+uint32_t native_get_game_mode(void) {
+    if (!g_hw_initialized) {
+        return 0xFFFFFFFFu;
+    }
+    return *(const volatile uint32_t *)GBA_PTR(0x02021690u);
 }
 
