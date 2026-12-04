@@ -60,7 +60,24 @@ extern void CloseWindow(u8);
 extern uintptr_t GetWindow(u8);
 extern void BringWindowToFront(u8);
 extern void RequestWindowRefresh(void);
+extern void SetSpriteAnimation(u32, u8) asm("func_08094564");
 extern u8 *DrawWindowText(uintptr_t, u8 *) asm("func_08097DA8");
+
+void DrawAppendedWindowTextItem(uintptr_t win) asm("func_0809885C");
+void DrawAppendedWindowTextItem(uintptr_t win) {
+    if (!win) return;
+    u8 slot = *(u8 *)GBA_PTR(win + 19u);
+    u8 item_index = *(u8 *)GBA_PTR(0x0200E6C4u + slot);
+    u8 top_item = *(u8 *)GBA_PTR(win + 20u);
+    s32 vis_rows = ((s32)*(u16 *)GBA_PTR(win + 10u) - 2) >> 1;
+    if (item_index >= top_item && (s32)item_index < (s32)top_item + vis_rows) {
+        u8 blk_off = *(u8 *)GBA_PTR(0x0200DE90u + (u32)slot * 0xD2u + item_index);
+        u8 *text = (u8 *)GBA_PTR(0x0200E6CEu + (u32)slot * 0x1E5Au + (u32)blk_off * 0x25u);
+        DrawWindowText(win, text);
+        *(s16 *)GBA_PTR(win + 12u) = 0;
+        *(u16 *)GBA_PTR(win + 14u) += 2u;
+    }
+}
 extern void YieldTaskForUpdates(s32) asm("func_080ED17C");
 extern void RecalculateZoidStats(void *, s32) asm("func_080E5880");
 extern void RunPlayerNameEntry(u8 save_after_confirmation) asm("func_0809CC94");
@@ -122,7 +139,47 @@ void RunMenuScript(uintptr_t script_addr) {
             if (win) {
                 *(u16 *)GBA_PTR(win + 0x10u) = 0; /* page_progress_rows */
                 u8 *text_ptr = (op == 5) ? (cursor + 2) : (u8 *)GBA_PTR(*(u32 *)GBA_PTR(0x0200A888u));
-                u8 *end = DrawWindowText(win, text_ptr);
+                u8 *end;
+                if (*(u32 *)GBA_PTR(win) & 0x80u) { /* WINDOW_FLAG_TEXT_LIST */
+                    u8 slot = *(u8 *)GBA_PTR(win + 19u);
+                    u8 *item_cnt = (u8 *)GBA_PTR(0x0200E6C4u + slot);
+                    u8 *blk_offs = (u8 *)GBA_PTR(0x0200DE90u + (u32)slot * 0xD2u);
+                    u8 *blks = (u8 *)GBA_PTR(0x0200E6CEu + (u32)slot * 0x1E5Au);
+                    u32 item_len = 0u;
+                    u8 *p = text_ptr;
+                    while (*p != 0u) {
+                        u8 *dst = blks + (u32)blk_offs[*item_cnt] * 0x25u;
+                        u8 ch = *p;
+                        if (ch == 1u || ch == 2u || ch == 3u) {
+                            dst[item_len++] = *p++;
+                            if (ch == 2u) {
+                                dst[item_len++] = *p++;
+                                dst[item_len++] = *p++;
+                            } else {
+                                dst[item_len++] = *p++;
+                            }
+                        } else if (ch == 0x0Au) {
+                            dst[item_len] = 0u;
+                            blk_offs[*item_cnt + 1u] = (u8)(blk_offs[*item_cnt] + (item_len <= 0x24u ? 1u : 2u));
+                            DrawAppendedWindowTextItem(win);
+                            (*item_cnt)++;
+                            item_len = 0u;
+                            p++;
+                        } else {
+                            dst[item_len++] = *p++;
+                            if (*p == 0u) {
+                                dst[item_len] = 0u;
+                                blk_offs[*item_cnt + 1u] = (u8)(blk_offs[*item_cnt] + (item_len <= 0x24u ? 1u : 2u));
+                                DrawAppendedWindowTextItem(win);
+                                (*item_cnt)++;
+                                item_len = 0u;
+                            }
+                        }
+                    }
+                    end = p;
+                } else {
+                    end = DrawWindowText(win, text_ptr);
+                }
                 {
                     static int trace_menu = -1;
                     if (trace_menu < 0) trace_menu = getenv("ZOIDS_TRACE_EVENTS") != NULL;
@@ -154,6 +211,206 @@ void RunMenuScript(uintptr_t script_addr) {
             } else {
                 cursor += 2;
             }
+            break;
+        }
+        case 7: /* MENU_SELECT */ {
+            u8 win_id = cursor[1];
+            u8 flags = cursor[2];
+            BringWindowToFront(win_id);
+            uintptr_t win0 = 0x0200A8A0u;
+            u16 wx = *(u16 *)GBA_PTR(win0 + 4u);
+            u16 wy = *(u16 *)GBA_PTR(win0 + 6u);
+            u16 ww = *(u16 *)GBA_PTR(win0 + 8u);
+            u16 wh = *(u16 *)GBA_PTR(win0 + 10u);
+            u8 slot = *(u8 *)GBA_PTR(win0 + 19u);
+            u8 *top_item = (u8 *)GBA_PTR(win0 + 20u);
+            u8 *prior_top = (u8 *)GBA_PTR(win0 + 21u);
+            u8 *sel_item = (u8 *)GBA_PTR(win0 + 22u);
+            u8 *prior_sel = (u8 *)GBA_PTR(win0 + 23u);
+            u8 *repeat_frames = (u8 *)GBA_PTR(win0 + 27u);
+            u16 *prior_held = (u16 *)GBA_PTR(win0 + 28u);
+            u8 count = *(u8 *)GBA_PTR(0x0200E6C4u + slot);
+            s32 vis_rows = ((s32)wh - 2) >> 1;
+            if (vis_rows < 1) vis_rows = 1;
+
+            u32 cur_spr = CreateSprite(0x080ED8F8u, 0x080ED92Cu, 0,
+                (s16)(wx * 8),
+                (s16)(((wy + 1) * 8) + ((s32)*sel_item - (s32)*top_item) * 16),
+                (u16)(cursor_tile + 0xEu), cursor_pal, 0x20, 0);
+            u32 arr_up = CreateSprite(0x080ED578u, 0x080ED5A0u, 0,
+                (s16)((wx + ww - 1) * 8), (s16)((wy + 1) * 8),
+                cursor_tile, cursor_pal, 0x20030, 0);
+            u32 arr_dn = CreateSprite(0x080ED620u, 0x080ED648u, 0,
+                (s16)((wx + ww - 1) * 8), (s16)((wy + wh - 2) * 8),
+                (u16)(cursor_tile + 2u), cursor_pal, 0x20030, 0);
+            u32 arr_pg_up = CreateSprite(0x080ED6C8u, 0x080ED6F0u, 0,
+                (s16)((wx + 1) * 8), (s16)((wy + wh - 1) * 8),
+                (u16)(cursor_tile + 4u), cursor_pal, 0x20030, 0);
+            u32 arr_pg_dn = CreateSprite(0x080ED770u, 0x080ED798u, 0,
+                (s16)((wx + ww - 2) * 8), (s16)((wy + wh - 1) * 8),
+                (u16)(cursor_tile + 6u), cursor_pal, 0x20030, 0);
+            *(u32 *)GBA_PTR(0x0200A88Cu) = cur_spr;
+            *(u32 *)GBA_PTR(0x0200A890u) = arr_up;
+            *(u32 *)GBA_PTR(0x0200A894u) = arr_dn;
+            *(u32 *)GBA_PTR(0x0200A898u) = arr_pg_up;
+            *(u32 *)GBA_PTR(0x0200A89Cu) = arr_pg_dn;
+
+            if (count > 0 && *sel_item >= count) {
+                *sel_item = (u8)(count - 1u);
+                if (*top_item > *sel_item) {
+                    *top_item = (*top_item >= vis_rows) ? (u8)(*top_item - vis_rows) : 0u;
+                }
+            } else if ((s32)*sel_item - (s32)*top_item < 0 || (s32)*sel_item - (s32)*top_item >= vis_rows) {
+                *top_item = *sel_item;
+            }
+            *prior_sel = 0xFFu;
+            *(u32 *)GBA_PTR(win0) |= 2u;
+            *(u8 *)GBA_PTR(0x0200A882u) = 0u;
+
+            while (*(u8 *)GBA_PTR(0x0200A882u) == 0u) {
+                if (*(u32 *)GBA_PTR(win0) & 2u) {
+                    if (*sel_item != *prior_sel) {
+                        if (cur_spr) {
+                            *(s16 *)GBA_PTR(cur_spr + 6u) =
+                                (s16)(((wy + 1) * 8) + ((s32)*sel_item - (s32)*top_item) * 16);
+                        }
+                        if (*top_item != *prior_top) {
+                            ClearWindow(win_id);
+                            for (s32 r = 0; r < vis_rows && (u32)(*top_item + r) < count; r++) {
+                                u8 blk_idx = *(u8 *)GBA_PTR(0x0200DE90u + (u32)slot * 0xD2u + (u32)(*top_item + r));
+                                u8 *txt = (u8 *)GBA_PTR(0x0200E6CEu + (u32)slot * 0x1E5Au + (u32)blk_idx * 0x25u);
+                                DrawWindowText(win0, txt);
+                                *(s16 *)GBA_PTR(win0 + 12u) = 0;
+                                *(u16 *)GBA_PTR(win0 + 14u) += 2u;
+                            }
+                        }
+                        *(u8 *)GBA_PTR(0x0200A880u) = *sel_item;
+                        *(u8 *)GBA_PTR(0x0200A881u) = *top_item;
+                        *prior_sel = *sel_item;
+                        *prior_top = *top_item;
+                    }
+                    RequestWindowRefresh();
+                }
+
+                if (arr_up) {
+                    if (*top_item != 0u) *(u32 *)GBA_PTR(arr_up) &= ~0x20000u;
+                    else *(u32 *)GBA_PTR(arr_up) |= 0x20000u;
+                }
+                if (arr_pg_up) {
+                    if (*top_item != 0u) *(u32 *)GBA_PTR(arr_pg_up) &= ~0x20000u;
+                    else *(u32 *)GBA_PTR(arr_pg_up) |= 0x20000u;
+                }
+                if (arr_dn) {
+                    if ((s32)*top_item < (s32)count - vis_rows) *(u32 *)GBA_PTR(arr_dn) &= ~0x20000u;
+                    else *(u32 *)GBA_PTR(arr_dn) |= 0x20000u;
+                }
+                if (arr_pg_dn) {
+                    if ((s32)*top_item < (s32)count - vis_rows) *(u32 *)GBA_PTR(arr_pg_dn) &= ~0x20000u;
+                    else *(u32 *)GBA_PTR(arr_pg_dn) |= 0x20000u;
+                }
+
+                YieldTaskForUpdates(1);
+
+                u16 held = *(volatile u16 *)GBA_PTR(0x0300000Cu);
+                u16 ev = 0;
+                if (held == *prior_held) {
+                    *repeat_frames = (u8)(*repeat_frames + *(volatile u8 *)GBA_PTR(0x03000075u));
+                    if (*repeat_frames > 7u) {
+                        ev = held;
+                        *repeat_frames = 0u;
+                    }
+                } else {
+                    *prior_held = held;
+                    ev = *pressed;
+                    *repeat_frames = 0u;
+                }
+
+                if (ev & 0x40u) { /* UP */
+                    if (*sel_item > 0u) {
+                        (*sel_item)--;
+                        if (*sel_item < *top_item) {
+                            (*top_item)--;
+                            if (arr_up) SetSpriteAnimation(arr_up, 1);
+                        }
+                        *(u32 *)GBA_PTR(win0) |= 2u;
+                        PlaySong(0x40);
+                    } else if ((flags & 0x40u) && count > 0u) {
+                        *sel_item = (u8)(count - 1u);
+                        if ((s32)*sel_item >= *top_item + vis_rows) {
+                            *top_item = (u8)((s32)count - vis_rows);
+                        }
+                        *(u32 *)GBA_PTR(win0) |= 2u;
+                        PlaySong(0x40);
+                    }
+                } else if (ev & 0x80u) { /* DOWN */
+                    if ((u32)*sel_item + 1u < count) {
+                        (*sel_item)++;
+                        if ((s32)*sel_item >= (s32)*top_item + vis_rows) {
+                            (*top_item)++;
+                            if (arr_dn) SetSpriteAnimation(arr_dn, 1);
+                        }
+                        *(u32 *)GBA_PTR(win0) |= 2u;
+                        PlaySong(0x40);
+                    } else if ((flags & 0x40u) && count > 0u) {
+                        *sel_item = 0u;
+                        *top_item = 0u;
+                        *(u32 *)GBA_PTR(win0) |= 2u;
+                        PlaySong(0x40);
+                    }
+                } else if (ev & 0x20u) { /* LEFT: page up */
+                    if (*sel_item > 0u) {
+                        u8 new_top = (*top_item >= vis_rows) ? (u8)(*top_item - vis_rows) : 0u;
+                        if (new_top != *top_item) {
+                            *sel_item = (u8)(*sel_item - (*top_item - new_top));
+                            *top_item = new_top;
+                            if (arr_pg_up) SetSpriteAnimation(arr_pg_up, 1);
+                            *(u32 *)GBA_PTR(win0) |= 2u;
+                            PlaySong(0x40);
+                        }
+                    }
+                } else if (ev & 0x10u) { /* RIGHT: page down */
+                    if ((u32)*sel_item + 1u < count) {
+                        u8 new_top = (*top_item + vis_rows < (s32)count - vis_rows)
+                            ? (u8)(*top_item + vis_rows)
+                            : ((s32)count > vis_rows ? (u8)((s32)count - vis_rows) : 0u);
+                        if (new_top != *top_item) {
+                            u8 ns = (u8)(*sel_item + (new_top - *top_item));
+                            *sel_item = (ns < count) ? ns : (u8)(count - 1u);
+                            *top_item = new_top;
+                            if (arr_pg_dn) SetSpriteAnimation(arr_pg_dn, 1);
+                            *(u32 *)GBA_PTR(win0) |= 2u;
+                            PlaySong(0x40);
+                        }
+                    }
+                } else {
+                    u16 pk = *pressed;
+                    if (!(flags & 0x20u) && (pk & 1u)) {
+                        *(u8 *)GBA_PTR(0x0200A882u) = 1u;
+                        PlaySong(0x3E);
+                    } else if ((flags & 1u) && (pk & 2u)) {
+                        *(u8 *)GBA_PTR(0x0200A882u) = 2u;
+                        PlaySong(0x3F);
+                    } else if (((flags & 4u) && (ev & 0x200u)) ||
+                               ((flags & 8u) && (ev & 0x100u)) ||
+                               ((flags & 0x10u) && (ev & 8u))) {
+                        *(u8 *)GBA_PTR(0x0200A882u) = 0u;
+                        if (cur_spr) DestroySprite(cur_spr);
+                        if (arr_up) DestroySprite(arr_up);
+                        if (arr_dn) DestroySprite(arr_dn);
+                        if (arr_pg_up) DestroySprite(arr_pg_up);
+                        if (arr_pg_dn) DestroySprite(arr_pg_dn);
+                        *prior_sel = 0xFFu;
+                        return;
+                    }
+                }
+            }
+            if (cur_spr) DestroySprite(cur_spr);
+            if (arr_up) DestroySprite(arr_up);
+            if (arr_dn) DestroySprite(arr_dn);
+            if (arr_pg_up) DestroySprite(arr_pg_up);
+            if (arr_pg_dn) DestroySprite(arr_pg_dn);
+            *prior_sel = 0xFFu;
+            cursor += 3;
             break;
         }
         case 8: /* MENU_YES_NO */ {
@@ -192,6 +449,60 @@ void RunMenuScript(uintptr_t script_addr) {
                 }
             }
             if (spr) DestroySprite(spr);
+            cursor += 2;
+            break;
+        }
+        case 9: /* MENU_PRINT_TITLE */ {
+            uintptr_t win = GetWindow(cursor[1]);
+            u8 *text = cursor + 2;
+            if (win) {
+                u16 ww = *(u16 *)GBA_PTR(win + 8u);
+                u32 frame_base = *(u32 *)GBA_PTR(0x02021664u);
+                u16 bg_attr = *(u16 *)GBA_PTR(0x02021668u);
+                u32 text_base = *(u32 *)GBA_PTR(0x02021670u);
+                u16 *tiles = (u16 *)GBA_PTR(win + 0x1Eu);
+                for (u16 i = 1; i + 1 < ww; i++) {
+                    u32 tid = tiles[i] & 0x3FFu;
+                    if (tid < frame_base || tid >= frame_base + 0x40u) {
+                        ReleaseWindowTile((u16)(tid - text_base));
+                    }
+                    tiles[i] = (u16)((frame_base + 6u) | bg_attr);
+                }
+                s16 saved_col = *(s16 *)GBA_PTR(win + 12u);
+                s16 saved_row = *(s16 *)GBA_PTR(win + 14u);
+                u8 saved_color = *(u8 *)GBA_PTR(win + 18u);
+                *(s16 *)GBA_PTR(win + 12u) = 0;
+                *(s16 *)GBA_PTR(win + 14u) = -1;
+                *(u8 *)GBA_PTR(win + 18u) = 0u;
+                DrawWindowText(win, (u8 *)GBA_PTR(0x080ED944u));
+                u8 *end = DrawWindowText(win, text);
+                *(u32 *)GBA_PTR(win) |= 2u;
+                *(s16 *)GBA_PTR(win + 12u) = saved_col;
+                *(s16 *)GBA_PTR(win + 14u) = saved_row;
+                *(u8 *)GBA_PTR(win + 18u) = saved_color;
+                cursor = end + 1;
+            } else {
+                while (*text) text++;
+                cursor = text + 1;
+            }
+            break;
+        }
+        case 10: /* MENU_CLEAR_TITLE */ {
+            uintptr_t win = GetWindow(cursor[1]);
+            if (win) {
+                u16 ww = *(u16 *)GBA_PTR(win + 8u);
+                u32 frame_base = *(u32 *)GBA_PTR(0x02021664u);
+                u16 bg_attr = *(u16 *)GBA_PTR(0x02021668u);
+                u32 text_base = *(u32 *)GBA_PTR(0x02021670u);
+                u16 *tiles = (u16 *)GBA_PTR(win + 0x1Eu);
+                for (u16 i = 1; i + 1 < ww; i++) {
+                    u32 tid = tiles[i] & 0x3FFu;
+                    if (tid < frame_base || tid >= frame_base + 0x40u) {
+                        ReleaseWindowTile((u16)(tid - text_base));
+                    }
+                    tiles[i] = (u16)((frame_base + 6u) | bg_attr);
+                }
+            }
             cursor += 2;
             break;
         }
@@ -495,6 +806,57 @@ s32 UpdatePilotAbilities(void *pilot, u8 rebuild_all) {
 
 /* Replaced stubs: now using real RunPlayerNameEntry from ui/run_player_name_entry.c */
 extern void DrawAppendedWindowTextItem(uintptr_t window) asm("func_0809885C");
+
+extern u8 CountEncodedTextGlyphs(uintptr_t data) asm("func_08098B58");
+
+void ReplaceWindowTextItem(s32 window_id, s32 item_index, u8 *text) asm("func_080989EC");
+void ReplaceWindowTextItem(s32 window_id, s32 item_index, u8 *text) {
+    u8 wid = (u8)window_id;
+    u8 idx = (u8)item_index;
+    u8 *blk_offs = (u8 *)GBA_PTR(0x0200DE90u + (u32)wid * 0xD2u);
+    u8 *blks = (u8 *)GBA_PTR(0x0200E6CEu + (u32)wid * 0x1E5Au);
+    u8 *dst = blks + (u32)blk_offs[idx] * 0x25u;
+    u32 len = 0u;
+    while (text[0] != 0u) {
+        u8 ch = text[0];
+        dst[len++] = *text++;
+        if (ch == 1u) {
+            dst[len++] = *text++;
+        }
+    }
+    dst[len] = 0u;
+    uintptr_t win = GetWindow(wid);
+    if (win) {
+        u8 top_item = *(u8 *)GBA_PTR(win + 20u);
+        s32 vis_rows = ((s32)*(u16 *)GBA_PTR(win + 10u) - 2) >> 1;
+        if (idx >= top_item && (s32)idx < (s32)top_item + vis_rows) {
+            s16 saved_col = *(s16 *)GBA_PTR(win + 12u);
+            s16 saved_row = *(s16 *)GBA_PTR(win + 14u);
+            *(s16 *)GBA_PTR(win + 12u) = 0;
+            *(s16 *)GBA_PTR(win + 14u) = (s16)((idx - top_item) * 2);
+            u8 slot = *(u8 *)GBA_PTR(win + 19u);
+            u8 *item_txt = (u8 *)GBA_PTR(0x0200E6CEu + (u32)slot * 0x1E5Au +
+                (u32)*(u8 *)GBA_PTR(0x0200DE90u + (u32)slot * 0xD2u + idx) * 0x25u);
+            DrawWindowText(win, item_txt);
+            u8 glyphs = CountEncodedTextGlyphs((uintptr_t)item_txt);
+            u16 ww = *(u16 *)GBA_PTR(win + 8u);
+            while ((s32)glyphs < (s32)ww - 2) {
+                DrawWindowText(win, (u8 *)GBA_PTR(0x080ED940u));
+                glyphs++;
+            }
+            *(s16 *)GBA_PTR(win + 12u) = saved_col;
+            *(s16 *)GBA_PTR(win + 14u) = saved_row;
+            *(u32 *)GBA_PTR(win) |= 2u;
+        }
+    }
+}
+
+void DestroyScrollingTextWindowArrows(void) asm("func_080E2F30");
+void DestroyScrollingTextWindowArrows(void) {
+    u32 *arrows = (u32 *)GBA_PTR(0x02032E68u);
+    if (arrows[0]) DestroySprite(arrows[0]);
+    if (arrows[1]) DestroySprite(arrows[1]);
+}
 
 void ClearWindowTextList(u8 window_id) asm("func_08098834");
 void ClearWindowTextList(u8 window_id) {

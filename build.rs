@@ -9,9 +9,15 @@ use std::path::{Path, PathBuf};
 const DECOMP_M1_SOURCES: &[&str] = &[
     // Battle
     "battle/clear_battle_rules.c",
+    "battle/deck_commands/append_deck_command_catalog_rows.c",
+    "battle/deck_commands/append_selected_deck_command_rows.c",
+    "battle/deck_commands/edit_player_deck_commands.c",
+    "battle/deck_commands/show_deck_command_description.c",
     "battle/enable_battle_rule.c",
+    "battle/find_battle_effect.c",
     "battle/is_battle_camera_transition_complete.c",
     "battle/popups/reset_battle_unit_popup_slots.c",
+    "battle/remove_battle_effect.c",
     "battle/run_battle_camera_task.c",
     "battle/update_battle_camera_transition.c",
     // Engine
@@ -181,7 +187,10 @@ const DECOMP_M1_SOURCES: &[&str] = &[
     "field/update_player_field_actor_control.c",
     "field/uses_unshifted_field_actor_collision_origin.c",
     // Game
+    "game/add_equipment_to_inventory.c",
     "game/add_player_money.c",
+    "game/add_recovery_items_to_inventory.c",
+    "game/add_zoid_cores_to_inventory.c",
     "game/clear_game_completion_flag.c",
     "game/clear_player_catalog_flags.c",
     "game/clear_player_item_inventory.c",
@@ -193,7 +202,10 @@ const DECOMP_M1_SOURCES: &[&str] = &[
     "game/modes/run_options_menu.c",
     "game/reset_link_battle_results.c",
     "game/reset_player_name_and_battle_quote.c",
+    "game/subtract_equipment_from_inventory.c",
+    "game/subtract_recovery_items_from_inventory.c",
     "game/unlock_deck_command.c",
+    "game/unlock_zoid_data.c",
     // Graphics (pure-C subset; ASM/64-bit-pointer files are in native_overrides.c)
     "graphics/build_checkerboard_scanline_windows.c",
     "graphics/build_scanline_window_effects.c",
@@ -225,6 +237,7 @@ const DECOMP_M1_SOURCES: &[&str] = &[
     "graphics/queue_copy.c",
     "graphics/queue_pilot_portrait_graphics.c",
     "graphics/queue_tilemap_copy.c",
+    "graphics/queue_zoid_icon_graphics.c",
     "graphics/reset_scanline_events.c",
     "graphics/reset_scanline_window_buffers.c",
     "graphics/set_display_window_bounds.c",
@@ -253,33 +266,53 @@ const DECOMP_M1_SOURCES: &[&str] = &[
     "save/read_save_block_4.c",
     "save/read_save_block_5.c",
     "save/read_save_block_6_and_verify.c",
+    "save/write_save_block_0.c",
     "save/write_save_block_1.c",
     "save/write_save_block_2.c",
     "save/write_save_block_3.c",
+    "save/write_save_block_4.c",
     "save/write_save_blocks_5_6.c",
     "save/write_sram_with_retries.c",
     // UI
     "ui/allocate_window_shift_jis_glyph_tiles.c",
     "ui/allocate_window_single_byte_glyph_tile.c",
     "ui/append_extra_menu_rows.c",
+    "ui/append_player_pilot_selection_rows.c",
+    "ui/append_player_zoid_selection_rows.c",
+    "ui/append_recovery_item_inventory_rows.c",
+    "ui/append_zoid_core_inventory_rows.c",
+    "ui/append_zoid_model_selection_rows.c",
     "ui/bring_window_to_front.c",
+    "ui/build_filtered_player_zoid_selection.c",
+    "ui/build_player_alternate_form_selection.c",
+    "ui/build_player_auxiliary_effect_selection.c",
+    "ui/build_player_equipment_selection.c",
+    "ui/build_player_pilot_ability_selection.c",
+    "ui/build_player_recovery_item_selection.c",
+    "ui/build_player_zoid_core_selection.c",
+    "ui/build_team_first_player_pilot_selection.c",
     "ui/clear_window.c",
     "ui/close_window.c",
     "ui/confirm_new_game_save_overwrite.c",
     "ui/count_encoded_text_glyphs.c",
     "ui/create_title_menu_selection_sprites.c",
-    "ui/draw_appended_window_text_item.c",
+    "ui/does_player_zoid_match_model_group.c",
+    "ui/draw_party_hit_point_list.c",
+    "ui/draw_player_team_zoid_names.c",
+    "ui/draw_player_zoid_team_details.c",
     "ui/draw_window_text.c",
     "ui/format_number_text.c",
     "ui/get_window.c",
     "ui/initialize_extra_menu_ui.c",
     "ui/initialize_name_entry_ui.c",
+    "ui/initialize_scrolling_text_window.c",
     "ui/initialize_title_menu_graphics.c",
     "ui/is_name_entry_subtype_grid_active.c",
     "ui/open_window.c",
     "ui/populate_name_entry_character_grid.c",
     "ui/print_name_entry_text.c",
     "ui/print_window_text.c",
+    "ui/refresh_scrolling_text_window.c",
     "ui/release_window_tile.c",
     "ui/request_window_refresh.c",
     "ui/reserve_window_tile.c",
@@ -287,29 +320,51 @@ const DECOMP_M1_SOURCES: &[&str] = &[
     "ui/reset_window_text_lists.c",
     "ui/run_player_battle_quote_entry.c",
     "ui/run_player_name_entry.c",
+    "ui/run_player_status_menu.c",
     "ui/run_title_menu_background_scroll.c",
     "ui/run_title_secret_code_monitor.c",
     "ui/send_window_to_back.c",
     "ui/set_name_entry_character_category.c",
+    "ui/set_window_text_position.c",
+    "ui/show_fuzor_dragon_component_help.c",
     "ui/update_name_entry_from_keys.c",
+    "ui/update_scrolling_text_window_input.c",
     "ui/update_title_menu_particle.c",
+    "ui/write_indefinite_article_for_item_name.c",
     // Zoids
+    "zoids/acquire_equipment_stat_buffer.c",
     "zoids/add_or_reactivate_player_pilot.c",
     "zoids/add_player_zoid.c",
     "zoids/add_player_zoid_with_pilot.c",
+    "zoids/add_temporary_player_zoid_with_pilot.c",
     "zoids/apply_equipment_stat_bonuses.c",
     "zoids/apply_equipment_weight_penalty.c",
     "zoids/apply_pilot_zoid_stat_modifiers.c",
+    "zoids/apply_recovery_item.c",
+    "zoids/apply_weapon_weight_penalty.c",
+    "zoids/apply_zoid_weapon_weight_penalty.c",
     "zoids/assign_player_pilot_to_zoid.c",
     "zoids/assign_zoid_to_player_team.c",
+    "zoids/build_zoid_equipment_stats.c",
     "zoids/calculate_zoid_derived_stats.c",
     "zoids/clamp_zoid_stats.c",
+    "zoids/equip_player_zoid.c",
+    "zoids/find_ability_value.c",
+    "zoids/format_pilot_ability_description_text.c",
+    "zoids/format_pilot_ability_text.c",
+    "zoids/get_pilot_display_name.c",
     "zoids/get_zoid_form_id.c",
     "zoids/get_zoid_form_index.c",
     "zoids/initialize_player_auxiliary_pilot.c",
     "zoids/load_auxiliary_pilot_effects.c",
     "zoids/load_zoid_base_stats.c",
+    "zoids/load_zoid_equipment_stats.c",
     "zoids/recalculate_zoid_stats.c",
+    "zoids/release_equipment_stat_buffer.c",
+    "zoids/remove_player_pilot.c",
+    "zoids/remove_player_pilot_and_temporary_zoid.c",
+    "zoids/remove_player_zoid.c",
+    "zoids/remove_zoid_from_player_team.c",
     "zoids/reset_equipment_stat_buffer_depth.c",
     "zoids/restore_destroyed_zoid_hp.c",
 ];
@@ -541,6 +596,16 @@ fn preprocess_decomp_file(
                 "asm volatile(\"mov %1, #0\\n\\tldrsh %0, [%0, %1]\" : \"+r\"(work), \"=r\"(second_zero));",
                 "work = (u32)(s32)*(s16 *)(uintptr_t)work; second_zero = 0;",
             );
+    } else if src_path.ends_with("update_player_field_actor_control.c") {
+        s3 = s3
+            .replace(
+                "void RequestFieldActorPositionSwap(struct FieldActor *) asm(\"func_080AAE60\");",
+                "void RequestFieldActorPositionSwap(struct FieldActor *, struct FieldActor *) asm(\"func_080AAE60\");",
+            )
+            .replace(
+                "RequestFieldActorPositionSwap(actor);",
+                "RequestFieldActorPositionSwap(actor, button_other);",
+            );
     } else if src_path.ends_with("get_field_map_cell_collision_mask.c")
         || src_path.ends_with("update_field_actor_map_cell.c")
     {
@@ -603,6 +668,32 @@ fn preprocess_decomp_file(
         s3 = s3.replace(
             "if ((actor->flags & FIELD_ACTOR_ACTIVE) != 0) {",
             "if ((actor->flags & FIELD_ACTOR_ACTIVE) != 0 && actor->sprite != 0) {",
+        );
+    } else if src_path.ends_with("append_player_pilot_selection_rows.c") {
+        s3 = s3.replace(
+            "asm volatile(\"add %0, %1, %0\"\n                         : \"+r\"(selection_slot_address)\n                         : \"r\"((u32)selection_index));",
+            "selection_slot_address += (u32)selection_index;",
+        );
+    } else if src_path.ends_with("build_team_first_player_pilot_selection.c") {
+        s3 = s3
+            .replace(
+                "asm volatile(\"ldrb %0, [%0]\" : \"+r\"(address));",
+                "address = *(u8 *)address;",
+            )
+            .replace(
+                "asm volatile(\"asr %0, %1, #16\"\n                                     : \"=r\"(prefix_limit)\n                                     : \"r\"(prefix_shift));",
+                "prefix_limit = (s32)prefix_shift >> 16;",
+            )
+            .replace(
+                "asm volatile(\"asr %0, %1, #16\"\n                                 : \"=r\"(final_prefix)\n                                 : \"r\"(prefix_shift));",
+                "final_prefix = (s32)prefix_shift >> 16;",
+            );
+    } else if src_path.ends_with("run_player_status_menu.c") {
+        s3 = s3.replace("static inline static ", "static inline ");
+    } else if src_path.ends_with("edit_player_deck_commands.c") {
+        s3 = s3.replace(
+            "asm volatile(\"add %0, %1, %0\"\n                         : \"+r\"(catalog_order) : \"r\"(catalog_index));",
+            "catalog_order += catalog_index;",
         );
     } else if src_path.ends_with("event_show_world_map_structure_appearance.c") {
         s3 = s3
@@ -834,6 +925,7 @@ fn main() {
         "sram_and_menus.c",
         "field_shims.c",
         "battle_shims.c",
+        "pause_menu_shims.c",
     ];
     let mut shim_texts = Vec::new();
     for f in &shim_files {
@@ -872,7 +964,7 @@ fn main() {
         for (idx, fn_name) in funcs_str
             .split(';')
             .map(str::trim)
-            .filter(|s| !s.is_empty())
+            .filter(|s| !s.is_empty() && !s.starts_with("inline_fn"))
             .enumerate()
         {
             // Check if defined in native_shims or in compiled decomp file
@@ -1002,6 +1094,7 @@ fn main() {
         .file(shims_dir.join("sram_and_menus.c"))
         .file(shims_dir.join("field_shims.c"))
         .file(shims_dir.join("battle_shims.c"))
+        .file(shims_dir.join("pause_menu_shims.c"))
         .file(&rom_table_path)
         .flag("-std=gnu11")
         .flag("-O2")

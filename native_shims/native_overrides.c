@@ -1276,6 +1276,7 @@ void RefreshWindowTilemaps(void) {
 void RunGameStateMachine(void) asm("func_0809A0B0");
 extern void RunOptionsMenu(void);
 extern void RunField(void);
+extern void RunPauseMenu(void) asm("func_080B571C");
 extern void RunBattle(void) asm("func_080BBA04");
 void RunGameStateMachine(void) {
     ResetEquipmentStatBufferDepth();
@@ -1293,8 +1294,14 @@ void RunGameStateMachine(void) {
             RunOptionsMenu();
         } else if (mode == 3u) {
             RunField();
+        } else if (mode == 4u) {
+            RunPauseMenu();
         } else if (mode == 9u) {
             RunBattle();
+        } else if (mode == 15u) {
+            /* Zoid Database viewer (func_080E2F70) requires 3D battle scene models; return to caller safely */
+            fprintf(stderr, "[RunGameStateMachine] Database mode (15) returning to caller until 3D models are linked.\n");
+            *(volatile u32 *)GBA_PTR(0x02021690u) = (*(volatile u8 *)GBA_PTR(0x02032E5Cu) == 1u) ? 4u : 2u;
         } else if (mode == 17u) {
             RunLoadGame();
         } else if (mode == 0xFFFFFFFFu) {

@@ -29,7 +29,26 @@ extern void FormatNumberText(s32, s32, s32, uintptr_t) asm("func_08098284");
 extern u8 CountEncodedTextGlyphs(uintptr_t) asm("func_08098B58");
 extern void RunMenuScript(uintptr_t) asm("func_08098BB4");
 extern void AppendString(uintptr_t, uintptr_t) asm("func_08099F5C");
+extern void CopyBytes(void *, const void *, s32) asm("func_080ED038");
 extern void CopyString(uintptr_t, uintptr_t) asm("func_080ED128");
+extern void PlayOrContinueSong(s32) asm("func_08092E74");
+extern void PlaySong(s32) asm("func_08092E84");
+extern void StopSong(s32) asm("func_08092EA0");
+extern s32 WriteIndefiniteArticleForItemName(uintptr_t dst, uintptr_t name) asm("func_0809F770");
+extern s32 AddPlayerZoid(u8 model_id, u8 pal_var) asm("func_080E5A18");
+extern s32 AddPlayerZoidWithPilot(u8 model_id, u8 pal_var, u8 pilot_id) asm("func_080E5C8C");
+extern s32 AddEquipmentToInventory(u16 eq_id, s32 qty) asm("func_080E5CE4");
+extern s32 AddRecoveryItemsToInventory(u8 item_id, u8 qty) asm("func_080E5D6C");
+extern s32 UnlockZoidData(s32 model_id) asm("func_080E5DC4");
+extern s32 AddZoidCoresToInventory(u8 core_id, u8 qty) asm("func_080E5E0C");
+extern s32 AddPlayerMoney(s32 amount) asm("func_080E5E64");
+extern s32 UnlockDeckCommand(u8 cmd_id) asm("func_080E5EBC");
+extern s32 AssignZoidToPlayerTeam(s32 team_slot, s32 zoid_slot) asm("func_080E5FA8");
+extern s32 AddOrReactivatePlayerPilot(u8 pilot_id) asm("func_080E6C78");
+extern void InitializePlayerAuxiliaryPilot(s32 aux_slot, uintptr_t pilot_ptr) asm("func_080E6E04");
+extern void RemovePlayerPilot(u8 pilot_slot) asm("func_080E6E98");
+extern u8 AddTemporaryPlayerZoidWithPilot(u8 model_id, u8 pal_var, u8 pilot_id) asm("func_080E6EEC");
+extern void RemovePlayerPilotAndTemporaryZoid(u8 pilot_slot) asm("func_080E6F6C");
 extern void YieldTaskForUpdates(s32) asm("func_080ED17C");
 extern void LoadSpriteGraphicsFromTable(uintptr_t, s32, s32, s32) asm("func_0809AA64");
 
@@ -299,6 +318,224 @@ s32 EventStartScripts(s32 script_slot, void **cursor) {
         }
     }
     SeekEventCommand((u16)(u8)script_slot, -1, 0);
+    return 0;
+}
+
+static void show_asset_article_message(const u8 *prefix_rom, u32 prefix_bytes, uintptr_t item_name,
+                                       const u8 *suffix_rom, u32 suffix_bytes) {
+    u16 *msg = (u16 *)GBA_PTR(0x02031756u);
+    CopyBytes(msg, prefix_rom, (s32)prefix_bytes);
+    u32 base_len = prefix_bytes / 2u; /* e.g. 23 bytes -> 11 u16s */
+    u8 art_len = (u8)WriteIndefiniteArticleForItemName((uintptr_t)(msg + base_len), item_name);
+    CopyBytes(msg + base_len + art_len, (const void *)GBA_PTR(0x08103B0Cu), 3);
+    u32 pos = base_len + art_len + 1u;
+    msg[pos++] = 0x0201u; /* highlight prefix */
+    CopyString((uintptr_t)(msg + pos), item_name);
+    u8 name_len = CountEncodedTextGlyphs(item_name);
+    pos += name_len;
+    msg[pos++] = 1u;
+    CopyBytes(msg + pos, suffix_rom, (s32)suffix_bytes);
+    *(volatile u32 *)GBA_PTR(0x0200A888u) = 0x02031756u;
+    RunMenuScript(0x080177D5u);
+}
+
+static void show_asset_named_message(const u8 *prefix_rom, u32 prefix_bytes, u32 prefix_u16s,
+                                     uintptr_t item_name, const u8 *suffix_rom, u32 suffix_bytes) {
+    u16 *msg = (u16 *)GBA_PTR(0x02031756u);
+    CopyBytes(msg, prefix_rom, (s32)prefix_bytes);
+    u32 pos = prefix_u16s;
+    msg[pos++] = 0x0201u;
+    CopyString((uintptr_t)(msg + pos), item_name);
+    u8 name_len = CountEncodedTextGlyphs(item_name);
+    pos += name_len;
+    msg[pos++] = 1u;
+    CopyBytes(msg + pos, suffix_rom, (s32)suffix_bytes);
+    *(volatile u32 *)GBA_PTR(0x0200A888u) = 0x02031756u;
+    RunMenuScript(0x080177D5u);
+}
+
+u32 EventUpdatePlayerAssetsAndRoster(u8 script_slot, u8 **cursor) asm("func_080A3A40");
+u32 EventUpdatePlayerAssetsAndRoster(u8 script_slot, u8 **cursor) {
+    const u8 *cmd = *cursor;
+    u8 op = cmd[0];
+    u8 bgm = *(volatile u8 *)GBA_PTR(0x02030667u);
+    StopSong(bgm);
+    PlaySong(0x5B);
+    *(volatile u8 *)GBA_PTR(0x02030664u) = 1u;
+
+    u32 *portrait = (u32 *)GBA_PTR(0x02031744u);
+    if (*portrait != 0u) {
+        DestroySprite(*portrait);
+        *portrait = 0u;
+    }
+    if (*(volatile u32 *)GBA_PTR(0x02021690u) != 10u || *(volatile u8 *)GBA_PTR(0x02031748u) != 0u) {
+        if (*(volatile u8 *)GBA_PTR(0x02030666u) != 0u) {
+            if (*(volatile u8 *)GBA_PTR(0x02030666u) == 1u) {
+                RunMenuScript(0x080177F5u);
+            }
+        }
+        RunMenuScript(0x080177EDu);
+        *(volatile u8 *)GBA_PTR(0x02030666u) = 2u;
+    }
+
+    switch (op) {
+    case 0x66: /* EVENT_ADD_PLAYER_ZOID */
+    case 0x67: /* EVENT_ADD_FLAGGED_PLAYER_ZOID */ {
+        u8 z_slot = (u8)AddPlayerZoid(cmd[1], cmd[2]);
+        if (op == 0x67 && z_slot != 0u) {
+            u16 *flags = (u16 *)GBA_PTR(0x020218E8u + (u32)z_slot * 0x70u + 4u);
+            *flags |= 0x20u;
+        }
+        uintptr_t name = *(const u32 *)GBA_PTR(0x087EDD54u + (u32)cmd[1] * 4u);
+        show_asset_article_message((const u8 *)GBA_PTR(0x08103AF4u), 23, name,
+                                   (const u8 *)GBA_PTR(0x08103B10u), 12);
+        break;
+    }
+    case 0x68: /* EVENT_ADD_PLAYER_ZOID_WITH_PILOT */
+    case 0x69: /* EVENT_ADD_FLAGGED_PLAYER_ZOID_WITH_PILOT */ {
+        if (op == 0x68) {
+            AddPlayerZoidWithPilot(cmd[1], cmd[2], cmd[3]);
+        } else {
+            u8 z_slot = (u8)AddPlayerZoid(cmd[1], cmd[2]);
+            u8 p_slot = (u8)AddOrReactivatePlayerPilot(cmd[3]);
+            if (z_slot != 0u && p_slot != 0u) {
+                u8 *zoid = (u8 *)GBA_PTR(0x020218E8u + (u32)z_slot * 0x70u);
+                zoid[2] = p_slot;
+                *(u16 *)(zoid + 4) |= 0x20u;
+                u8 *pilot = (u8 *)GBA_PTR(0x020218E4u + 0x5A90u + ((u32)p_slot << 6));
+                pilot[1] = z_slot;
+            }
+        }
+        uintptr_t zname = *(const u32 *)GBA_PTR(0x087EDD54u + (u32)cmd[1] * 4u);
+        show_asset_article_message((const u8 *)GBA_PTR(0x08103AF4u), 23, zname,
+                                   (const u8 *)GBA_PTR(0x08103B10u), 12);
+        break;
+    }
+    case 0x6A: /* EVENT_ADD_PLAYER_PILOT */ {
+        AddOrReactivatePlayerPilot(cmd[1]);
+        break;
+    }
+    case 0x6B: /* EVENT_REMOVE_PLAYER_PILOT */ {
+        const u8 *pilots = (const u8 *)GBA_PTR(0x02027378u);
+        for (u8 s = 1; s <= 0x34u; s++) {
+            if (pilots[(u32)s << 6] == cmd[1]) {
+                RemovePlayerPilot(s);
+                break;
+            }
+        }
+        break;
+    }
+    case 0x6C: /* EVENT_ADD_TEMPORARY_PLAYER_ZOID_WITH_PILOT */
+    case 0x6D: /* EVENT_ADD_TEMPORARY_PLAYER_ZOID_WITH_PILOT_TO_TEAM */ {
+        u8 z_slot = AddTemporaryPlayerZoidWithPilot(cmd[1], cmd[2], cmd[3]);
+        if (op == 0x6D && z_slot != 0u) {
+            const u8 *team = (const u8 *)GBA_PTR(0x020218E4u + 0x690Cu);
+            for (u8 t = 0; t < 6u; t++) {
+                if (team[t] == 0u) {
+                    AssignZoidToPlayerTeam(t, z_slot);
+                    break;
+                }
+            }
+        }
+        break;
+    }
+    case 0x6E: /* EVENT_REMOVE_PLAYER_PILOT_AND_TEMPORARY_ZOID */ {
+        const u8 *pilots = (const u8 *)GBA_PTR(0x02027378u);
+        for (u8 s = 1; s <= 0x34u; s++) {
+            if (pilots[(u32)s << 6] == cmd[1]) {
+                RemovePlayerPilotAndTemporaryZoid(s);
+                break;
+            }
+        }
+        break;
+    }
+    case 0x6F: /* EVENT_INITIALIZE_PROTAGONIST_AUXILIARY_PILOT */ {
+        const u8 *pilots = (const u8 *)GBA_PTR(0x02027378u);
+        for (u8 s = 1; s <= 0x34u; s++) {
+            if (pilots[(u32)s << 6] == cmd[1]) {
+                InitializePlayerAuxiliaryPilot(1, 0x02027378u + ((u32)s << 6));
+                break;
+            }
+        }
+        break;
+    }
+    case 0x70: /* EVENT_ADD_PLAYER_EQUIPMENT */ {
+        uintptr_t name = *(const u32 *)GBA_PTR(0x087EE170u + (u32)cmd[1] * 4u);
+        show_asset_article_message((const u8 *)GBA_PTR(0x08103AF4u), 23, name,
+                                   (const u8 *)GBA_PTR(0x08103BE4u), 16);
+        if ((AddEquipmentToInventory(cmd[1], 1) & 0xFF) == 0) {
+            CopyBytes((void *)GBA_PTR(0x02031756u), (const void *)GBA_PTR(0x08103BF4u), 51);
+            *(volatile u32 *)GBA_PTR(0x0200A888u) = 0x02031756u;
+            RunMenuScript(0x080177D5u);
+        }
+        break;
+    }
+    case 0x71: /* EVENT_ADD_PLAYER_RECOVERY_ITEM */ {
+        uintptr_t name = *(const u32 *)GBA_PTR(0x087EEE10u + (u32)cmd[1] * 4u);
+        show_asset_article_message((const u8 *)GBA_PTR(0x08103AF4u), 23, name,
+                                   (const u8 *)GBA_PTR(0x08103C28u), 13);
+        if ((AddRecoveryItemsToInventory(cmd[1], 1) & 0xFF) == 0) {
+            CopyBytes((void *)GBA_PTR(0x02031756u), (const void *)GBA_PTR(0x08103BF4u), 51);
+            *(volatile u32 *)GBA_PTR(0x0200A888u) = 0x02031756u;
+            RunMenuScript(0x080177D5u);
+        }
+        break;
+    }
+    case 0x72: /* EVENT_UNLOCK_PLAYER_ZOID_DATA */ {
+        uintptr_t name = *(const u32 *)GBA_PTR(0x087EDD54u + (u32)cmd[1] * 4u);
+        show_asset_named_message((const u8 *)GBA_PTR(0x08103C38u), 31, 15, name,
+                                 (const u8 *)GBA_PTR(0x08103C58u), 12);
+        if ((UnlockZoidData(cmd[1]) & 0xFF) == 0) {
+            CopyBytes((void *)GBA_PTR(0x02031756u), (const void *)GBA_PTR(0x08103C64u), 45);
+            *(volatile u32 *)GBA_PTR(0x0200A888u) = 0x02031756u;
+            RunMenuScript(0x080177D5u);
+        }
+        break;
+    }
+    case 0x73: /* EVENT_ADD_PLAYER_ZOID_CORE */ {
+        uintptr_t name = *(const u32 *)GBA_PTR(0x087EEE60u + (u32)cmd[1] * 4u);
+        show_asset_named_message((const u8 *)GBA_PTR(0x08103C38u), 31, 15, name,
+                                 (const u8 *)GBA_PTR(0x08103C94u), 14);
+        if ((AddZoidCoresToInventory(cmd[1], 1) & 0xFF) == 0) {
+            CopyBytes((void *)GBA_PTR(0x02031756u), (const void *)GBA_PTR(0x08103BF4u), 51);
+            *(volatile u32 *)GBA_PTR(0x0200A888u) = 0x02031756u;
+            RunMenuScript(0x080177D5u);
+        }
+        break;
+    }
+    case 0x74: /* EVENT_UNLOCK_PLAYER_DECK_COMMAND */ {
+        uintptr_t name = *(const u32 *)GBA_PTR(0x087EF130u + (u32)cmd[1] * 4u);
+        show_asset_named_message((const u8 *)GBA_PTR(0x08103CA4u), 33, 16, name,
+                                 (const u8 *)GBA_PTR(0x08103CC8u), 29);
+        if ((UnlockDeckCommand(cmd[1]) & 0xFF) == 0) {
+            CopyBytes((void *)GBA_PTR(0x02031756u), (const void *)GBA_PTR(0x08103CE8u), 45);
+            *(volatile u32 *)GBA_PTR(0x0200A888u) = 0x02031756u;
+            RunMenuScript(0x080177D5u);
+        }
+        break;
+    }
+    case 0x75: /* EVENT_ADD_PLAYER_MONEY */ {
+        u16 *msg = (u16 *)GBA_PTR(0x02031756u);
+        CopyBytes(msg, (const void *)GBA_PTR(0x08103AF4u), 23);
+        msg[11] = 0x0201u;
+        s32 amount = (s32)cmd[1] * 100;
+        FormatNumberText(amount, 7, 0, 0x02031756u + 24u);
+        u8 nlen = CountEncodedTextGlyphs(0x02031756u + 24u);
+        CopyBytes(msg + 12 + nlen, (const void *)GBA_PTR(0x08103D18u), 5);
+        msg[13 + nlen] = 1u;
+        msg[14 + nlen] = 0u;
+        *(volatile u32 *)GBA_PTR(0x0200A888u) = 0x02031756u;
+        RunMenuScript(0x080177D5u);
+        AddPlayerMoney(amount);
+        break;
+    }
+    default:
+        break;
+    }
+
+    StopSong(0x5B);
+    PlayOrContinueSong(bgm);
+    SeekEventCommand(script_slot, -1, 0);
     return 0;
 }
 
@@ -745,8 +982,7 @@ u32 SelectFieldRandomEncounterTable(void) { return 0u; }
 s32 TrySelectFieldRandomEncounter(void) asm("func_0809E72C");
 s32 TrySelectFieldRandomEncounter(void) { return 0; }
 
-void RunPlayerTeamFormationMenu(s32 mode) asm("func_080B35D4");
-void RunPlayerTeamFormationMenu(s32 mode) { (void)mode; }
+/* RunPlayerTeamFormationMenu (func_080B35D4) is implemented in pause_menu_shims.c */
 
 void UpdateFieldTransportBoardingAndLanding(void) asm("func_0809E22C");
 void UpdateFieldTransportBoardingAndLanding(void) {}
