@@ -1,3 +1,2 @@
 [submodule "vendor/ZoidsLegacyDecomp"]
-	path = vendor/ZoidsLegacyDecomp
-	url = https://github.com/jmacato/zoidslegacydecomp.git
+	url = https://github.com/jackmacqueen/zoidslegacydecomp.git
