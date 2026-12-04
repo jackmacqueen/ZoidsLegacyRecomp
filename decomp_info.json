@@ -1,0 +1,187 @@
+{
+  "top_level": [
+    ".git",
+    ".github",
+    ".gitignore",
+    "AGENTS.md",
+    "BATTLE_MECHANICS.md",
+    "LICENSE",
+    "Makefile",
+    "NOTICE",
+    "README.md",
+    "VERSION",
+    "cfg",
+    "dialogue-en.json",
+    "dialogue-es.json",
+    "extract",
+    "kerning-choices.json",
+    "nonmatching.txt",
+    "redirect",
+    "regions.txt",
+    "scene-translation-es.json",
+    "scene-translation.json",
+    "site",
+    "source-map.csv",
+    "src",
+    "symbols.ld",
+    "tools"
+  ],
+  "dirs": {
+    ".": {
+      "no_ext": 6,
+      ".md": 3,
+      ".json": 5,
+      ".txt": 2,
+      ".csv": 1,
+      ".ld": 1
+    },
+    ".github/workflows": {
+      ".yml": 1
+    },
+    "cfg": {
+      ".json": 1
+    },
+    "extract": {
+      ".lock": 1,
+      ".toml": 1
+    },
+    "extract/page": {
+      ".js": 7,
+      ".css": 1,
+      ".html": 1,
+      ".cjs": 2
+    },
+    "extract/sim": {
+      ".mjs": 4
+    },
+    "extract/sim/oracle": {
+      ".mjs": 1,
+      ".c": 1,
+      ".h": 1
+    },
+    "extract/sim/reference": {
+      ".js": 2
+    },
+    "extract/sim/web": {
+      ".js": 2
+    },
+    "extract/src": {
+      ".rs": 9
+    },
+    "extract/src/port": {
+      ".rs": 32
+    },
+    "redirect": {
+      ".html": 2
+    },
+    "site": {
+      ".bps": 2,
+      ".mjs": 2
+    },
+    "site/fonts": {
+      ".txt": 1,
+      ".ttf": 2
+    },
+    "src": {
+      ".md": 1
+    },
+    "src/audio": {
+      ".c": 69,
+      ".s": 11,
+      ".h": 2
+    },
+    "src/audio/nonmatching": {
+      ".c": 9
+    },
+    "src/battle": {
+      ".c": 402,
+      ".h": 3
+    },
+    "src/battle/combinations": {
+      ".c": 7,
+      ".h": 1
+    },
+    "src/battle/deck_commands": {
+      ".c": 8,
+      ".h": 1
+    },
+    "src/battle/popups": {
+      ".c": 36,
+      ".h": 1
+    },
+    "src/battle/turn_order": {
+      ".c": 6,
+      ".h": 1
+    },
+    "src/engine": {
+      ".c": 59,
+      ".h": 4
+    },
+    "src/events": {
+      ".c": 16,
+      ".h": 1
+    },
+    "src/events/commands": {
+      ".c": 117
+    },
+    "src/events/scenes": {
+      ".c": 15
+    },
+    "src/field": {
+      ".c": 50,
+      ".h": 2
+    },
+    "src/game": {
+      ".c": 21,
+      ".h": 3
+    },
+    "src/game/modes": {
+      ".c": 19
+    },
+    "src/graphics": {
+      ".c": 86,
+      ".h": 4,
+      ".s": 1
+    },
+    "src/runtime": {
+      ".c": 15,
+      ".s": 3
+    },
+    "src/save": {
+      ".c": 29
+    },
+    "src/ui": {
+      ".c": 113,
+      ".h": 6
+    },
+    "src/unnamed": {
+      ".inc": 45
+    },
+    "src/zoids": {
+      ".c": 46
+    },
+    "tools": {
+      ".py": 15,
+      ".c": 2,
+      ".h": 3,
+      ".mjs": 4,
+      ".s": 1
+    },
+    "tools/capture": {
+      ".c": 1
+    },
+    "tools/script_editor": {
+      ".js": 2,
+      ".html": 1,
+      ".css": 1
+    }
+  },
+  "agb_main_matches": [],
+  "makefile_head": [
+    ".PHONY: verify",
+    "",
+    "verify:",
+    "\t@test -n \"$(ROM)\" || (echo \"Set ROM to your Zoids Legacy (USA) ROM path.\"; exit 2)",
+    "\t@python3 tools/verify.py --rom \"$(ROM)\""
+  ]
+}
