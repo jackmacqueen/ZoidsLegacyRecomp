@@ -37,11 +37,11 @@ void PlaySong(s32 song_id) { (void)song_id; }
 void StartMusicPlayerPlayback(s32 player_idx, s32 song_id) asm("func_08092E94");
 void StartMusicPlayerPlayback(s32 player_idx, s32 song_id) { (void)player_idx; (void)song_id; }
 
-void StopSong(void) asm("func_08092EA0");
-void StopSong(void) {}
+void StopSong(s32 song_id) asm("func_08092EA0");
+void StopSong(s32 song_id) { (void)song_id; }
 
-s32 IsSongPlayerStopped(void) asm("func_08092EB0");
-s32 IsSongPlayerStopped(void) { return 1; }
+s32 IsSongPlayerStopped(s32 song_id) asm("func_08092EB0");
+s32 IsSongPlayerStopped(s32 song_id) { (void)song_id; return 1; }
 
 s32 IsMusicPlayerStopped(s32 idx) asm("func_08092ECC");
 s32 IsMusicPlayerStopped(s32 idx) { (void)idx; return 1; }

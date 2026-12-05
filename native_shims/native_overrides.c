@@ -882,9 +882,8 @@ finish:
     }
 }
 
-void BuildScreenTransitionFrame(s32 unused_argument) asm("func_08096774");
-void BuildScreenTransitionFrame(s32 unused_argument) {
-    (void)unused_argument;
+void BuildScreenTransitionFrame(void) asm("func_08096774");
+void BuildScreenTransitionFrame(void) {
     u8 flags = *(volatile u8 *)GBA_PTR(0x03005F70u);
     if (flags == 0) return;
 

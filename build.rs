@@ -471,6 +471,28 @@ fn copy_dir_headers(src: &Path, dst: &Path) {
                     .replace("void *terrain_palette;", "u32 terrain_palette;")
                     .replace("void *sky_tiles;", "u32 sky_tiles;")
                     .replace("void *sky_palette;", "u32 sky_palette;");
+            } else if file_name == "serial_link.h" {
+                content = content
+                    .replace(
+                        "struct SerialLinkPacket *prepared_send_packet;",
+                        "u32 prepared_send_packet;",
+                    )
+                    .replace(
+                        "struct SerialLinkPacket *active_send_packet;",
+                        "u32 active_send_packet;",
+                    )
+                    .replace(
+                        "struct SerialLinkPacket *active_receive_packets;",
+                        "u32 active_receive_packets;",
+                    )
+                    .replace(
+                        "struct SerialLinkPacket *pending_receive_packets;",
+                        "u32 pending_receive_packets;",
+                    )
+                    .replace(
+                        "struct SerialLinkPacket *completed_receive_packets;",
+                        "u32 completed_receive_packets;",
+                    );
             } else if file_name == "zoid_body_sprites.h" {
                 content = content.replace(
                     "struct BattleDisplaySprite *sprites[32];",
@@ -910,12 +932,116 @@ fn preprocess_decomp_file(
     } else if src_path.ends_with("draw_player_zoid_team_details.c") {
         s3 = s3
             .replace(
+                "void DestroySprite(void) asm(\"func_08094554\");",
+                "void DestroySprite(void *) asm(\"func_08094554\");",
+            )
+            .replace(
+                "DestroySprite();",
+                "DestroySprite((void *)(uintptr_t)*(u32 *)gTeamDetailSizeSprite);",
+            )
+            .replace(
                 "*(void **)gTeamDetailSizeSprite =",
                 "*(u32 *)gTeamDetailSizeSprite = (u32)(uintptr_t)",
             )
             .replace(
                 "*(void **)gTeamDetailSizeSprite",
                 "((void *)(uintptr_t)*(u32 *)gTeamDetailSizeSprite)",
+            );
+    } else if src_path.ends_with("remove_player_zoid.c") {
+        s3 = s3
+            .replace(
+                "void DetachPlayerPilotFromZoid(void) asm(\"func_080E700C\");",
+                "void DetachPlayerPilotFromZoid(s32) asm(\"func_080E700C\");",
+            )
+            .replace(
+                "DetachPlayerPilotFromZoid();",
+                "DetachPlayerPilotFromZoid(M2C_FIELD(zoid_record, u8 *, PLAYER_ZOID_OFFSET(pilot_slot)));",
+            );
+    } else if src_path.ends_with("invalidate_save_blocks.c") {
+        s3 = s3
+            .replace(
+                "void WriteSramWithRetries(s32, s32, s32) asm(\"func_080ECCE4\");",
+                "void WriteSramWithRetries(s32, s32, s32, s32) asm(\"func_080ECCE4\");",
+            )
+            .replace(
+                "WriteSramWithRetries(0, block_address, 1);",
+                "WriteSramWithRetries(0, block_address, 1, 0);",
+            );
+    } else if src_path.ends_with("apply_battle_passive_equipment_effects.c") {
+        s3 = s3
+            .replace(
+                "s32 ApplyBattleEquipmentEffects(void *, s32, s32, s32) asm(\"func_080BEE04\");",
+                "s32 ApplyBattleEquipmentEffects(void *, s32, s32, s32, s32) asm(\"func_080BEE04\");",
+            )
+            .replace(
+                "ApplyBattleEquipmentEffects(call_item, call_side, call_unit, call_equipment_slot);",
+                "ApplyBattleEquipmentEffects(call_item, call_side, call_unit, call_equipment_slot, 0);",
+            );
+    } else if src_path.ends_with("initialize_serial_link_driver.c") {
+        s3 = s3.replace(
+            "(struct SerialLinkPacket *)buffer_cursor",
+            "(u32)(uintptr_t)buffer_cursor",
+        );
+    } else if src_path.ends_with("recalculate_battle_unit_stats.c") {
+        s3 = s3
+            .replace(
+                "CalculateZoidDerivedStats(void *, void *, s32)",
+                "CalculateZoidDerivedStats(void *, void *)",
+            )
+            .replace(
+                "CalculateZoidDerivedStats(unit, pilot, auxiliary_pilot);",
+                "CalculateZoidDerivedStats(unit, pilot);",
+            );
+    } else if src_path.ends_with("recalculate_zoid_stats.c") {
+        s3 = s3
+            .replace(
+                "M2C_UNK LoadZoidBaseStats() asm(\"func_80E5538\");",
+                "M2C_UNK LoadZoidBaseStats(void *) asm(\"func_80E5538\");",
+            )
+            .replace("LoadZoidBaseStats();", "LoadZoidBaseStats(zoid);")
+            .replace(
+                "CalculateZoidDerivedStats(void *, s32, s32)",
+                "CalculateZoidDerivedStats(void *, s32)",
+            )
+            .replace(
+                "CalculateZoidDerivedStats(zoid, pilot, 0);",
+                "CalculateZoidDerivedStats(zoid, pilot);",
+            );
+    } else if src_path.ends_with("service_link_control_requests.c") {
+        s3 = s3
+            .replace(
+                "extern void InitializeSerialLinkDriver(s32) asm(\"func_08093008\");",
+                "extern void InitializeSerialLinkDriver(void) asm(\"func_08093008\");",
+            )
+            .replace(
+                "InitializeSerialLinkDriver(gDma3Registers[2]);",
+                "InitializeSerialLinkDriver();",
+            );
+    } else if src_path.ends_with("load_world_overview_map_graphics.c") {
+        s3 = s3
+            .replace(
+                "            asm volatile(\"add %0, %1, %2\"\n                         : \"=r\"(dma_destination)\n                         : \"r\"(character_block_offset), \"r\"(vram_base));",
+                "            dma_destination = character_block_offset + vram_base;",
+            )
+            .replace(
+                "        asm volatile(\"add %0, %1, %0\"\n                     : \"+r\"(vram_base)\n                     : \"r\"(screen_block_offset));",
+                "        vram_base += screen_block_offset;",
+            )
+            .replace(
+                "                    asm volatile(\"add %0, %1, %0\"\n                                 : \"+r\"(address)\n                                 : \"r\"(row_chunk));",
+                "                    address += row_chunk;",
+            )
+            .replace(
+                "                    asm volatile(\"add %0, %1, %0\"\n                                 : \"+r\"(address)\n                                 : \"r\"(row_word));",
+                "                    address += row_word;",
+            )
+            .replace(
+                "                    asm volatile(\"add %0, %1, %0\"\n                                 : \"+r\"(address)\n                                 : \"r\"(tilemap_screen_block_offset));",
+                "                    address += tilemap_screen_block_offset;",
+            )
+            .replace(
+                "                    asm volatile(\"add %0, %1, %2\"\n                                 : \"=r\"(value)\n                                 : \"r\"(column), \"r\"(row16));",
+                "                    value = column + row16;",
             );
     } else if src_path.ends_with("refresh_scrolling_text_window.c") {
         s3 = s3.replace(
@@ -1271,6 +1397,9 @@ fn main() {
     }
     fs::write(&ld_path, ld_content).unwrap();
 
+    // 4b. Static safety checks on preprocessed decomp sources & shims
+    run_static_porting_checks(&compiled_sources_text, &shim_texts, &src_out, &func_aliases);
+
     // 5. Write OUT_DIR/rom_func_table.c
     let rom_table_path = out_dir.join("rom_func_table.c");
     let mut table_src = String::new();
@@ -1350,5 +1479,369 @@ fn collect_func08_defs(src: &str, out: &mut BTreeSet<String>) {
                 out.insert(t[pos + 5..pos + 5 + end].to_string());
             }
         }
+    }
+}
+
+fn canonicalize_func_sym(sym: &str, func_aliases: &BTreeMap<String, String>) -> String {
+    let mut s = sym.to_string();
+    if let Some(hex) = s.strip_prefix("func_8") {
+        if hex.len() == 7 && hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+            s = format!("func_08{hex}");
+        }
+    }
+    if let Some(mapped) = func_aliases.get(&s) {
+        return mapped.clone();
+    }
+    s
+}
+
+fn count_c_params(param_str: &str) -> Option<usize> {
+    let trimmed = param_str.trim();
+    if trimmed.is_empty() || trimmed == "void" {
+        return Some(0);
+    }
+    let mut count = 1usize;
+    let mut depth = 0i32;
+    for ch in trimmed.chars() {
+        match ch {
+            '(' => depth += 1,
+            ')' => depth -= 1,
+            ',' if depth == 0 => count += 1,
+            _ => {}
+        }
+    }
+    if depth != 0 {
+        None
+    } else {
+        Some(count)
+    }
+}
+
+fn find_matching_paren(bytes: &[u8], open_idx: usize) -> Option<usize> {
+    let mut depth = 0i32;
+    for i in open_idx..bytes.len() {
+        match bytes[i] {
+            b'(' => depth += 1,
+            b')' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(i);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn scan_func_sigs(
+    src: &str,
+    func_aliases: &BTreeMap<String, String>,
+    defs: &mut BTreeMap<String, (usize, String)>,
+    decls: &mut Vec<(String, String, String, usize, bool)>,
+    file_label: &str,
+) {
+    let cleaned = strip_comments(src);
+    let no_pp: String = cleaned
+        .lines()
+        .filter(|l| !l.trim_start().starts_with('#'))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let collapsed = no_pp.replace('\n', " ");
+    let bytes = collapsed.as_bytes();
+
+    // Scan top-level statements separated by `;` or `{` or `}`
+    let mut i = 0usize;
+    let mut brace_depth = 0i32;
+    let mut stmt_start = 0usize;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'{' => {
+                if brace_depth == 0 {
+                    let hdr = collapsed[stmt_start..i].trim();
+                    if let Some((sym, argc)) = parse_func_header(hdr, func_aliases) {
+                        defs.entry(sym).or_insert((argc, file_label.to_string()));
+                    }
+                }
+                brace_depth += 1;
+                i += 1;
+                stmt_start = i;
+            }
+            b'}' => {
+                brace_depth -= 1;
+                i += 1;
+                stmt_start = i;
+            }
+            b';' => {
+                if brace_depth == 0 {
+                    let hdr = collapsed[stmt_start..i].trim();
+                    if let Some((fn_name, sym, argc, is_empty_parens)) = parse_func_decl(hdr, func_aliases) {
+                        decls.push((file_label.to_string(), fn_name, sym, argc, is_empty_parens));
+                    }
+                }
+                i += 1;
+                stmt_start = i;
+            }
+            _ => i += 1,
+        }
+    }
+}
+
+fn extract_func_name_and_params(hdr: &str) -> Option<(&str, &str)> {
+    let open = hdr.find('(')?;
+    // Skip function pointer typedefs / declarations like `typedef ... (*foo)(...)`
+    let before = hdr[..open].trim();
+    if before.starts_with("typedef ") || before.contains('=') || before.contains('*') && before.ends_with('(') {
+        return None;
+    }
+    let close = find_matching_paren(hdr.as_bytes(), open)?;
+    let name_part = before
+        .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+        .rfind(|s| !s.is_empty())?;
+    if matches!(name_part, "if" | "else" | "while" | "for" | "switch" | "return" | "sizeof") {
+        return None;
+    }
+    Some((name_part, &hdr[open + 1..close]))
+}
+
+fn parse_func_header(hdr: &str, func_aliases: &BTreeMap<String, String>) -> Option<(String, usize)> {
+    if hdr.starts_with("extern ") || hdr.starts_with("typedef ") || hdr.contains('=') {
+        return None;
+    }
+    let (name, params) = extract_func_name_and_params(hdr)?;
+    let argc = count_c_params(params)?;
+    let raw_sym = if let Some(p) = hdr.find("asm(\"") {
+        let rest = &hdr[p + 5..];
+        let q = rest.find('"')?;
+        rest[..q].to_string()
+    } else {
+        name.to_string()
+    };
+    Some((canonicalize_func_sym(&raw_sym, func_aliases), argc))
+}
+
+fn parse_func_decl(hdr: &str, func_aliases: &BTreeMap<String, String>) -> Option<(String, String, usize, bool)> {
+    if hdr.starts_with("typedef ") || hdr.contains('=') {
+        return None;
+    }
+    // Only check declarations that have an asm("func_...") or extern declaration
+    let has_func_asm = hdr.contains("asm(\"func_");
+    if !hdr.starts_with("extern ") && !has_func_asm {
+        return None;
+    }
+    let (name, params) = extract_func_name_and_params(hdr)?;
+    let is_empty_parens = params.trim().is_empty();
+    let argc = count_c_params(params)?;
+    let raw_sym = if let Some(p) = hdr.find("asm(\"") {
+        let rest = &hdr[p + 5..];
+        let q = rest.find('"')?;
+        rest[..q].to_string()
+    } else {
+        name.to_string()
+    };
+    Some((name.to_string(), canonicalize_func_sym(&raw_sym, func_aliases), argc, is_empty_parens))
+}
+
+fn check_unhandled_inline_asm(file_label: &str, src: &str, errors: &mut Vec<String>) {
+    let cleaned = strip_comments(src);
+    for (idx, line) in cleaned.lines().enumerate() {
+        let t = line.trim();
+        if t.starts_with('#') {
+            continue;
+        }
+        for kw in ["asm volatile", "__asm__ volatile", "__asm__", "asm("] {
+            if let Some(pos) = t.find(kw) {
+                let after = &t[pos..];
+                // Allow GCC symbol aliases: `asm("...")` without `:` (e.g. `func_...`, `D_...`, `sub_...`)
+                if after.starts_with("asm(\"") && !after.contains(':') {
+                    continue;
+                }
+                // Allow empty compiler barriers: `asm("" ...)` / `asm volatile("" ...)` / `__asm__ volatile ("" ...)`
+                if let Some(q) = after.find('(') {
+                    let inside = after[q + 1..].trim_start();
+                    if inside.starts_with("\"\"") {
+                        continue;
+                    }
+                }
+                errors.push(format!(
+                    "[inline-asm] {file_label}:{}: unhandled inline assembly: {t}",
+                    idx + 1
+                ));
+                break;
+            }
+        }
+    }
+}
+
+fn check_struct_pointers(
+    file_label: &str,
+    src: &str,
+    referenced_structs: Option<&BTreeSet<String>>,
+    errors: &mut Vec<String>,
+) {
+    let cleaned = strip_comments(src);
+    let mut file_brace_depth = 0i32;
+    let mut in_struct = false;
+    let mut struct_start_depth = 0i32;
+    let mut struct_name = String::new();
+
+    for (idx, line) in cleaned.lines().enumerate() {
+        let t = line.trim();
+        if t.starts_with('#') {
+            continue;
+        }
+        if !in_struct
+            && file_brace_depth == 0
+            && t.starts_with("struct ")
+            && t.contains('{')
+            && !t.contains(';')
+            && !t.contains('(')
+        {
+            in_struct = true;
+            struct_start_depth = file_brace_depth;
+            struct_name = t
+                .trim_start_matches("struct ")
+                .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+                .next()
+                .unwrap_or("?")
+                .to_string();
+        }
+        let open_cnt = t.bytes().filter(|&b| b == b'{').count() as i32;
+        let close_cnt = t.bytes().filter(|&b| b == b'}').count() as i32;
+
+        if in_struct
+            && file_brace_depth > struct_start_depth
+            && t.contains('*')
+            && t.ends_with(';')
+            && !t.contains('{')
+        {
+            let should_report = match referenced_structs {
+                Some(refs) => {
+                    !struct_name.is_empty()
+                        && refs.contains(&struct_name)
+                        && struct_name != "EventWorldMapStructureCursor"
+                }
+                None => true,
+            };
+            if should_report {
+                errors.push(format!(
+                    "[64bit-struct-ptr] {file_label}:{}: pointer field in `struct {struct_name}`: {t}",
+                    idx + 1
+                ));
+            }
+        }
+
+        file_brace_depth += open_cnt - close_cnt;
+        if in_struct && file_brace_depth <= struct_start_depth && t.contains('}') {
+            in_struct = false;
+        }
+    }
+}
+
+fn has_zero_arg_call_in_body(src: &str, fn_name: &str) -> bool {
+    let cleaned = strip_comments(src);
+    let pattern = format!("{fn_name}()");
+    let mut brace_depth = 0i32;
+    for line in cleaned.lines() {
+        let t = line.trim();
+        if brace_depth > 0 && t.contains(&pattern) {
+            return true;
+        }
+        brace_depth += t.bytes().filter(|&b| b == b'{').count() as i32;
+        brace_depth -= t.bytes().filter(|&b| b == b'}').count() as i32;
+    }
+    false
+}
+
+fn collect_header_paths(dir: &Path, out: &mut Vec<PathBuf>) {
+    if !dir.is_dir() {
+        return;
+    }
+    for entry in fs::read_dir(dir).unwrap() {
+        let p = entry.unwrap().path();
+        if p.is_dir() {
+            collect_header_paths(&p, out);
+        } else if p.extension().and_then(|e| e.to_str()) == Some("h") {
+            out.push(p);
+        }
+    }
+}
+
+fn run_static_porting_checks(
+    compiled_sources_text: &[(String, String)],
+    shim_texts: &[String],
+    src_out: &Path,
+    func_aliases: &BTreeMap<String, String>,
+) {
+    let mut errors = Vec::new();
+    let mut defs: BTreeMap<String, (usize, String)> = BTreeMap::new();
+    let mut decls: Vec<(String, String, String, usize, bool)> = Vec::new();
+    let mut file_text_map: BTreeMap<String, &str> = BTreeMap::new();
+
+    for (i, txt) in shim_texts.iter().enumerate() {
+        let label = format!("native_shims[{i}]");
+        file_text_map.insert(label.clone(), txt.as_str());
+        scan_func_sigs(txt, func_aliases, &mut defs, &mut decls, &label);
+    }
+
+    let mut referenced_structs = BTreeSet::new();
+    for (rel, txt) in compiled_sources_text {
+        file_text_map.insert(rel.clone(), txt.as_str());
+        check_unhandled_inline_asm(rel, txt, &mut errors);
+        check_struct_pointers(rel, txt, None, &mut errors);
+        scan_func_sigs(txt, func_aliases, &mut defs, &mut decls, rel);
+        let mut search = 0usize;
+        while let Some(pos) = txt[search..].find("struct ") {
+            let rest = &txt[search + pos + 7..];
+            if let Some(name) = rest
+                .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+                .next()
+                .filter(|s| !s.is_empty())
+            {
+                referenced_structs.insert(name.to_string());
+            }
+            search += pos + 7;
+        }
+    }
+
+    // Check pointer fields in headers for structs referenced by DECOMP_M1_SOURCES
+    let mut header_paths = Vec::new();
+    collect_header_paths(src_out, &mut header_paths);
+    for hp in header_paths {
+        let label = hp.strip_prefix(src_out).unwrap_or(&hp).display().to_string();
+        if label.starts_with("audio/") {
+            continue;
+        }
+        if let Ok(txt) = fs::read_to_string(&hp) {
+            check_struct_pointers(&label, &txt, Some(&referenced_structs), &mut errors);
+        }
+    }
+
+    for (file_label, fn_name, sym, decl_argc, is_empty_parens) in decls {
+        if let Some((def_argc, def_file)) = defs.get(&sym) {
+            if is_empty_parens && *def_argc > 0 {
+                if let Some(src) = file_text_map.get(&file_label) {
+                    if has_zero_arg_call_in_body(src, &fn_name) {
+                        errors.push(format!(
+                            "[arity-mismatch] {file_label}: `{fn_name}()` (`{sym}`) called with 0 args but defined with {def_argc} params in {def_file}"
+                        ));
+                    }
+                }
+            } else if decl_argc != *def_argc {
+                errors.push(format!(
+                    "[arity-mismatch] {file_label}: `{sym}` declared with {decl_argc} params but defined with {def_argc} params in {def_file}"
+                ));
+            }
+        }
+    }
+
+    if !errors.is_empty() {
+        for e in &errors {
+            println!("cargo:warning={e}");
+        }
+        panic!(
+            "Static porting checks failed with {} issue(s) (see cargo:warning lines above).",
+            errors.len()
+        );
     }
 }
