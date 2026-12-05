@@ -947,12 +947,14 @@ void InitializeFieldActorSprites(uintptr_t actor_addr) {
                 if (model_id != 0x4B) *(s16 *)GBA_PTR(sprite_addr + 0x0Au) -= 2;
                 else *(s16 *)GBA_PTR(sprite_addr + 0x0Au) += 2;
             } else {
-                const s16 (*vecs)[2] = (const s16 (*)[2])GBA_PTR(0x087A1C78u);
+                const s32 (*vecs)[2] = (const s32 (*)[2])GBA_PTR(0x087A1B98u);
                 u8 dir = actor[0x1Au];
                 s32 dx = vecs[dir][0];
                 s32 dy = vecs[dir][1];
-                *(s16 *)GBA_PTR(sprite_addr + 0x08u) -= (s16)(dx / 16);
-                *(s16 *)GBA_PTR(sprite_addr + 0x0Au) -= (s16)(dy / 16);
+                if (dx < 0) dx += 0xF;
+                if (dy < 0) dy += 0xF;
+                *(s16 *)GBA_PTR(sprite_addr + 0x08u) -= (s16)(dx >> 4);
+                *(s16 *)GBA_PTR(sprite_addr + 0x0Au) -= (s16)(dy >> 4);
             }
         }
     }

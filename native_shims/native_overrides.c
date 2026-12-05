@@ -1277,6 +1277,10 @@ void RunGameStateMachine(void) asm("func_0809A0B0");
 extern void RunOptionsMenu(void);
 extern void RunField(void);
 extern void RunPauseMenu(void) asm("func_080B571C");
+extern void RunTownMap(void) asm("func_080B5EA8");
+extern void RunItemShop(void) asm("func_080B68F8");
+extern void RunEquipmentShop(void) asm("func_080B7390");
+extern void RunZoidsLab(void) asm("func_080BA588");
 extern void RunBattle(void) asm("func_080BBA04");
 void RunGameStateMachine(void) {
     ResetEquipmentStatBufferDepth();
@@ -1296,8 +1300,16 @@ void RunGameStateMachine(void) {
             RunField();
         } else if (mode == 4u) {
             RunPauseMenu();
+        } else if (mode == 5u) {
+            RunItemShop();
+        } else if (mode == 6u || mode == 7u) {
+            RunEquipmentShop();
+        } else if (mode == 8u) {
+            RunZoidsLab();
         } else if (mode == 9u) {
             RunBattle();
+        } else if (mode == 12u) {
+            RunTownMap();
         } else if (mode == 15u) {
             /* Zoid Database viewer (func_080E2F70) requires 3D battle scene models; return to caller safely */
             fprintf(stderr, "[RunGameStateMachine] Database mode (15) returning to caller until 3D models are linked.\n");

@@ -54,6 +54,7 @@ extern void BuildPlayerRecoveryItemSelection(void) asm("func_080B654C");
 extern void BuildPlayerZoidCoreSelection(void) asm("func_080B6728");
 extern void CopyBytes(void *dst, const void *src, s32 len) asm("func_080ED038");
 extern void CopyString(void *dst, const void *src) asm("func_080ED128");
+extern void AppendString(void *dst, const void *src) asm("func_08099F5C");
 extern s32 ScaleByPercent(s32 val, s32 pct) asm("func_080E522C");
 extern s32 FindAbilityValue(void *pilot, s32 ability_id, s32 param) asm("func_080E74F0");
 extern s32 DivideSigned32(s32 a, s32 b) asm("func_080ECD98");
@@ -673,13 +674,16 @@ static void append_equipment_rows_for_zoid(u8 eq_slot, const u8 *zoid) {
     (void)eq_slot;
     (void)zoid;
     ClearWindowTextList(0);
-    AppendWindowTextItem(0, 0x081064E0u); /* "None" */
+    AppendWindowTextItem(0, 0x081064ECu); /* "Remove Weapon" */
     u8 count = *(volatile u8 *)GBA_PTR(0x02032379u);
     const u8 *ids = (const u8 *)GBA_PTR(0x020322B2u);
     for (u8 i = 0; i < count; i++) {
         u8 eq_id = ids[i];
         uintptr_t name_addr = *(const u32 *)GBA_PTR(0x087EE170u + (u32)eq_id * 4u);
         AppendWindowTextItem(0, name_addr);
+    }
+    if (count > 0u) {
+        DrawEquipmentStats(0x087B2524u + (u32)ids[0] * 24u, 1, 1);
     }
 }
 
@@ -705,40 +709,47 @@ void RunPlayerEquipmentMenu(void) {
         u8 *zoid = (u8 *)GBA_PTR(0x020218E8u + (u32)z_slot * 0x70u);
 
         for (;;) {
-            ClearWindow(4);
-            ClearWindow(5);
-            PrintWindowTextAt(0x081064C0u, 0, 4, 0, 0);
-            PrintWindowTextAt(0x081064C8u, 0, 4, 0, 2);
-            PrintWindowTextAt(0x081064D0u, 0, 4, 0, 4);
-            PrintWindowTextAt(0x081064D8u, 0, 4, 0, 6);
-            for (u8 s = 0; s < 4u; s++) {
-                u16 eq_id = *(u16 *)(zoid + 0x52u + (u32)s * 4u);
-                uintptr_t eq_name = *(const u32 *)GBA_PTR(0x087EE170u + (u32)eq_id * 4u);
-                PrintWindowTextAt(eq_name, 0, 4, 2, (u16)(s * 2u));
-            }
-            u8 pilot_slot = zoid[2];
-            if (pilot_slot != 0u) {
-                u8 pilot_id = *(volatile u8 *)GBA_PTR(0x020218E4u + 0x5A90u + ((u32)pilot_slot << 6));
-                PrintWindowTextAt(GetPilotDisplayName(pilot_id), 0, 5, 0, 0);
-            }
-            RequestWindowRefresh();
             RunMenuScript(0x08002DD0u);
             RunMenuScript(0x08002ECDu);
+            ClearWindowTextList(8);
+            void *line_buf = (void *)GBA_PTR(0x02030564u);
+            for (u8 s = 0; s < 4u; s++) {
+                u16 slot_flags = *(u16 *)(zoid + 0x50u + (u32)s * 4u);
+                u16 eq_id = *(u16 *)(zoid + 0x52u + (u32)s * 4u);
+                uintptr_t eq_name = *(const u32 *)GBA_PTR(0x087EE170u + (u32)eq_id * 4u);
+                CopyBytes(line_buf, (const void *)GBA_PTR(0x081064E0u), 3); /* "[" */
+                AppendString(line_buf, (const void *)GBA_PTR((slot_flags & 1u) ? 0x081064E4u : 0x081061C4u));
+                AppendString(line_buf, (const void *)GBA_PTR((slot_flags & 2u) ? 0x0810637Cu : 0x081061C4u));
+                AppendString(line_buf, (const void *)GBA_PTR(0x081064E8u)); /* "]" */
+                AppendString(line_buf, (const void *)GBA_PTR(eq_name));
+                AppendWindowTextItem(8, 0x02030564u);
+            }
+            RequestWindowRefresh();
+            RunMenuScript(0x08002DE8u);
             if (*(volatile u8 *)GBA_PTR(0x0200A882u) != 1u) {
-                RunMenuScript(0x08002DE8u);
+                RunMenuScript(0x08002DECu);
                 break;
             }
             u8 eq_slot = *(volatile u8 *)GBA_PTR(0x0200A880u);
+            RunMenuScript(0x08002DEFu);
             BuildPlayerEquipmentSelection();
             append_equipment_rows_for_zoid(eq_slot, zoid);
             RunMenuScript(0x08002E90u);
             if (*(volatile u8 *)GBA_PTR(0x0200A882u) == 1u) {
                 u8 sel = *(volatile u8 *)GBA_PTR(0x0200A880u);
                 u8 eq_id = (sel == 0u) ? 0u : ((volatile u8 *)GBA_PTR(0x020322B2u))[sel - 1u];
-                EquipPlayerZoid(eq_id, z_slot, eq_slot);
-                PlaySong(0x57);
+                u16 cur_eq_id = *(u16 *)(zoid + 0x52u + (u32)eq_slot * 4u);
+                u16 cur_flags = (cur_eq_id != 0u)
+                    ? *(const u16 *)GBA_PTR(0x087B2524u + (u32)cur_eq_id * 24u + 2u)
+                    : 0u;
+                if (cur_flags & 1u) {
+                    /* Fixed/built-in equipment cannot be removed or replaced */
+                    PlaySong(0x58);
+                } else {
+                    EquipPlayerZoid(eq_id, z_slot, eq_slot);
+                    PlaySong(0x57);
+                }
             }
-            RunMenuScript(0x08002DE8u);
         }
     }
 }

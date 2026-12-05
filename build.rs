@@ -200,9 +200,12 @@ const DECOMP_M1_SOURCES: &[&str] = &[
     "game/modes/run_intro.c",
     "game/modes/run_load_game.c",
     "game/modes/run_options_menu.c",
+    "game/modes/run_town_map.c",
+    "game/modes/run_zoids_lab.c",
     "game/reset_link_battle_results.c",
     "game/reset_player_name_and_battle_quote.c",
     "game/subtract_equipment_from_inventory.c",
+    "game/subtract_player_money.c",
     "game/subtract_recovery_items_from_inventory.c",
     "game/unlock_deck_command.c",
     "game/unlock_zoid_data.c",
@@ -308,6 +311,7 @@ const DECOMP_M1_SOURCES: &[&str] = &[
     "ui/initialize_scrolling_text_window.c",
     "ui/initialize_title_menu_graphics.c",
     "ui/is_name_entry_subtype_grid_active.c",
+    "ui/load_world_overview_map_graphics.c",
     "ui/open_window.c",
     "ui/populate_name_entry_character_grid.c",
     "ui/print_name_entry_text.c",
@@ -318,6 +322,7 @@ const DECOMP_M1_SOURCES: &[&str] = &[
     "ui/reserve_window_tile.c",
     "ui/reset_menu_key_repeat.c",
     "ui/reset_window_text_lists.c",
+    "ui/run_equipment_stat_help_menu.c",
     "ui/run_player_battle_quote_entry.c",
     "ui/run_player_name_entry.c",
     "ui/run_player_status_menu.c",
@@ -327,6 +332,7 @@ const DECOMP_M1_SOURCES: &[&str] = &[
     "ui/set_name_entry_character_category.c",
     "ui/set_window_text_position.c",
     "ui/show_fuzor_dragon_component_help.c",
+    "ui/update_menu_quantity_from_keys.c",
     "ui/update_name_entry_from_keys.c",
     "ui/update_scrolling_text_window_input.c",
     "ui/update_title_menu_particle.c",
@@ -366,6 +372,7 @@ const DECOMP_M1_SOURCES: &[&str] = &[
     "zoids/remove_player_zoid.c",
     "zoids/remove_zoid_from_player_team.c",
     "zoids/reset_equipment_stat_buffer_depth.c",
+    "zoids/restore_all_undestroyed_player_zoid_hp.c",
     "zoids/restore_destroyed_zoid_hp.c",
 ];
 
@@ -596,6 +603,35 @@ fn preprocess_decomp_file(
                 "asm volatile(\"mov %1, #0\\n\\tldrsh %0, [%0, %1]\" : \"+r\"(work), \"=r\"(second_zero));",
                 "work = (u32)(s32)*(s16 *)(uintptr_t)work; second_zero = 0;",
             );
+    } else if src_path.ends_with("run_destroyed_zoid_repair_menu.c") {
+        s3 = s3
+            .replace(
+                "s32 CreateSprite(s32, s32, s32, s32) asm(\"func_08094484\");",
+                "s32 CreateSprite(s32, s32, s32, s32, s32, s32, s32, s32, s32) asm(\"func_08094484\");",
+            )
+            .replace(
+                "void ConfigureDisplayWindows(s32, s32, s32, s32) asm(\"func_0809538C\");",
+                "void ConfigureDisplayWindows(s32, s32, s32, s32, s32, s32, s32, s32) asm(\"func_0809538C\");",
+            )
+            .replace(
+                "        asm volatile(\n            \"mov r0, #72\\n\\t\"\n            \"str r0, [sp, #0]\\n\\t\"\n            \"str r5, [sp, #4]\\n\\t\"\n            \"str r5, [sp, #8]\\n\\t\"\n            \"mov r0, #8\\n\\t\"\n            \"str r0, [sp, #12]\\n\\t\"\n            \"str r5, [sp, #16]\"\n            : : : \"r0\", \"r1\", \"memory\");\n        frame[2] = CreateSprite(\n            ({ register s32 arg asm(\"r0\") = 0x0821024C;\n               asm volatile(\"\" : \"+r\"(arg)); arg; }),\n            ({ register s32 arg asm(\"r1\") = 0x08210258;\n               asm volatile(\"\" : \"+r\"(arg)); arg; }),\n            0, 0xB8);",
+                "        frame[2] = CreateSprite(0x0821024C, 0x08210258, 0, 0xB8, 72, 0, 0, 8, 0);",
+            )
+            .replace(
+                "        asm volatile(\n            \"mov r4, #0\\n\\t\"\n            \"str r4, [sp, #0]\\n\\t\"\n            \"str r4, [sp, #4]\\n\\t\"\n            \"mov r0, #47\\n\\t\"\n            \"str r0, [sp, #8]\\n\\t\"\n            \"mov r0, #63\\n\\t\"\n            \"str r0, [sp, #12]\"\n            : \"=r\"(zero_r4) : : \"r0\", \"r1\", \"r2\", \"memory\");\n        ConfigureDisplayWindows(\n            ({ register s32 one asm(\"r0\") = 1;\n               asm volatile(\"\" : \"+r\"(one)); one; }),\n            ({ register s32 arg asm(\"r1\") = 0x20D0;\n               asm volatile(\"\" : \"+r\"(arg)); arg; }),\n            ({ register s32 arg asm(\"r2\") = 0x2858;\n               asm volatile(\"\" : \"+r\"(arg)); arg; }),\n            0);",
+                "        zero_r4 = 0;\n        ConfigureDisplayWindows(1, 0x20D0, 0x2858, 0, 0, 0, 47, 63);",
+            )
+            .replace("            asm volatile(\"\" : : : \"r0\");\n", "");
+    } else if src_path.ends_with("append_deck_command_catalog_rows.c") {
+        s3 = s3
+            .replace(
+                "*(u8 **)command_name_address",
+                "(u8 *)(uintptr_t)(*(u32 *)(uintptr_t)command_name_address)",
+            )
+            .replace(
+                "*(u8 **)unknown_name_table",
+                "(u8 *)(uintptr_t)(*(u32 *)(uintptr_t)unknown_name_table)",
+            );
     } else if src_path.ends_with("update_player_field_actor_control.c") {
         s3 = s3
             .replace(
@@ -605,6 +641,16 @@ fn preprocess_decomp_file(
             .replace(
                 "RequestFieldActorPositionSwap(actor);",
                 "RequestFieldActorPositionSwap(actor, button_other);",
+            );
+    } else if src_path.ends_with("get_packed_field_map_cell_collision.c") {
+        s3 = s3
+            .replace(
+                "u16 IsFieldTerrainBlockedForActorModel(u8) asm(\"func_080AB18C\");",
+                "u16 IsFieldTerrainBlockedForActorModel(u8, u16) asm(\"func_080AB18C\");",
+            )
+            .replace(
+                "return IsFieldTerrainBlockedForActorModel(model_id);",
+                "return IsFieldTerrainBlockedForActorModel(model_id, *(u8 *)(uintptr_t)(map_base + cell_index));",
             );
     } else if src_path.ends_with("get_field_map_cell_collision_mask.c")
         || src_path.ends_with("update_field_actor_map_cell.c")
@@ -926,6 +972,7 @@ fn main() {
         "field_shims.c",
         "battle_shims.c",
         "pause_menu_shims.c",
+        "shop_shims.c",
     ];
     let mut shim_texts = Vec::new();
     for f in &shim_files {
@@ -1095,6 +1142,7 @@ fn main() {
         .file(shims_dir.join("field_shims.c"))
         .file(shims_dir.join("battle_shims.c"))
         .file(shims_dir.join("pause_menu_shims.c"))
+        .file(shims_dir.join("shop_shims.c"))
         .file(&rom_table_path)
         .flag("-std=gnu11")
         .flag("-O2")
