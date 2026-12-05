@@ -381,29 +381,7 @@ void InitializePlayerBattleUnits(void) {
     }
 }
 
-void BuildBattleActionCandidates(void) asm("func_080CA238");
-void BuildBattleActionCandidates(void) {
-    u8 *cand = (u8 *)GBA_PTR(0x0203EF80u); /* candidate buffer */
-    for (u32 i = 0; i < 0x30u; i++) cand[i] = 0u;
-    *(volatile u8 *)GBA_PTR(0x0203EFA8u) = 0u;
-    u32 side = *(volatile u8 *)GBA_PTR(0x02034B4Cu + 0x27ACu);
-    u32 slot = *(volatile u8 *)GBA_PTR(0x02034B4Cu + 0x27ADu);
-    const u8 *unit = (const u8 *)GBA_PTR(0x02034B4Cu + side * 0x1380u + slot * 0x270u);
-    u16 cur_ep = *(const u16 *)(unit + 8u);
-    u8 count = 0;
-    for (u8 s = 0; s < 4u; s++) {
-        u16 eq_id = *(const u16 *)(unit + 0x52u + (u32)s * 4u);
-        if (eq_id == 0u) continue;
-        const u8 *eq = (const u8 *)GBA_PTR(0x087B2524u + (u32)eq_id * 0x18u);
-        u16 ep_cost = *(const u16 *)(eq + 0x10u);
-        if (cur_ep >= ep_cost && count < 4u) {
-            cand[count] = s;
-            *(u8 *)GBA_PTR(0x0203EFA9u + count) = 1u; /* 1 target choice */
-            count++;
-        }
-    }
-    *(volatile u8 *)GBA_PTR(0x0203EFA8u) = count;
-}
+extern void BuildBattleActionCandidates(void) asm("func_080CA238");
 
 static u8 battle_has_active_side(u32 side) {
     for (u32 s = 0; s < 6u; s++) {

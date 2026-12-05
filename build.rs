@@ -14,14 +14,18 @@ const DECOMP_M1_SOURCES: &[&str] = &[
     "battle/apply_battle_passive_equipment_effects.c",
     "battle/apply_battle_recovery_effect.c",
     "battle/apply_battle_stat_effects.c",
+    "battle/build_battle_action_candidates.c",
     "battle/build_battle_target_preview.c",
+    "battle/check_battle_result_and_play_story_scenes.c",
     "battle/choose_random_battle_action.c",
     "battle/clear_battle_rules.c",
     "battle/clear_battle_unit_effects.c",
+    "battle/combinations/is_player_combination_formation_valid.c",
     "battle/deck_commands/append_deck_command_catalog_rows.c",
     "battle/deck_commands/append_selected_deck_command_rows.c",
     "battle/deck_commands/edit_player_deck_commands.c",
     "battle/deck_commands/show_deck_command_description.c",
+    "battle/does_player_team_meet_battle_rule.c",
     "battle/draw_battle_gauge_fill.c",
     "battle/enable_battle_rule.c",
     "battle/find_battle_effect.c",
@@ -35,12 +39,19 @@ const DECOMP_M1_SOURCES: &[&str] = &[
     "battle/is_battle_unit_active.c",
     "battle/keep_battle_non_attack_candidates.c",
     "battle/popups/reset_battle_unit_popup_slots.c",
+    "battle/promote_battle_rear_row.c",
+    "battle/queue_battle_effect_display.c",
     "battle/recalculate_battle_unit_stats.c",
     "battle/remove_battle_action_candidate.c",
     "battle/remove_battle_attack_effects.c",
     "battle/remove_battle_effect.c",
     "battle/reset_all_battle_effects.c",
     "battle/reset_battle_action_selection.c",
+    "battle/reset_battle_effect_display_queue.c",
+    "battle/roll_battle_effect_removal_masks.c",
+    "battle/roll_battle_status_resistance.c",
+    "battle/select_active_battle_unit.c",
+    "battle/select_battle_recovery_item.c",
     "battle/run_battle_camera_task.c",
     "battle/stop_battle_animation.c",
     "battle/stop_battle_background_shake.c",
@@ -59,6 +70,7 @@ const DECOMP_M1_SOURCES: &[&str] = &[
     "battle/update_battle_unit_turn_effects.c",
     "battle/update_left_battle_gauge_sprite.c",
     "battle/update_right_battle_gauge_sprite.c",
+    "battle/use_battle_recovery_item.c",
     // Engine
     "engine/append_string.c",
     "engine/build_rotation_matrix_xyz.c",
@@ -95,6 +107,8 @@ const DECOMP_M1_SOURCES: &[&str] = &[
     "events/load_event_sprite_graphics.c",
     "events/move_event_camera.c",
     "events/reset_event_scripts.c",
+    "events/run_event_scripts.c",
+    "events/seek_event_command.c",
     "events/set_event_flag.c",
     "events/shake_event_camera.c",
     "events/show_event_choices.c",
@@ -198,6 +212,7 @@ const DECOMP_M1_SOURCES: &[&str] = &[
     "events/commands/event_stop_field_music.c",
     "events/commands/event_stop_song.c",
     "events/commands/event_unlock_bit_liger_zero_form.c",
+    "events/commands/event_update_player_assets_and_roster.c",
     "events/commands/event_wait_frames.c",
     "events/commands/event_wait_for_scene_actions.c",
     "events/commands/event_yes_no.c",
@@ -249,6 +264,7 @@ const DECOMP_M1_SOURCES: &[&str] = &[
     "field/update_field_display.c",
     "field/update_field_follower_catch_up.c",
     "field/update_field_follower_position_history.c",
+    "field/update_field_transport_boarding_and_landing.c",
     "field/update_player_field_actor_control.c",
     "field/uses_unshifted_field_actor_collision_origin.c",
     // Game
@@ -1293,7 +1309,6 @@ fn main() {
         "audio_stubs.c",
         "native_overrides.c",
         "sram_and_menus.c",
-        "field_shims.c",
         "battle_shims.c",
         "pause_menu_shims.c",
         "shop_shims.c",
@@ -1466,7 +1481,6 @@ fn main() {
         .file(shims_dir.join("audio_stubs.c"))
         .file(shims_dir.join("native_overrides.c"))
         .file(shims_dir.join("sram_and_menus.c"))
-        .file(shims_dir.join("field_shims.c"))
         .file(shims_dir.join("battle_shims.c"))
         .file(shims_dir.join("pause_menu_shims.c"))
         .file(shims_dir.join("shop_shims.c"))
