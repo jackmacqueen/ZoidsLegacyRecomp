@@ -630,21 +630,45 @@ mod tests {
                 fn call_function_r0(fn_addr: usize) -> i32;
                 fn native_get_unresolved_callback_count() -> u32;
                 fn native_reset_unresolved_callback_count();
+                fn native_set_strict_callbacks(enabled: c_int);
+                fn native_is_strict_callbacks() -> c_int;
+                #[link_name = "func_0809256C"]
+                fn init_scanline_events();
+                #[link_name = "func_080925A4"]
+                fn insert_scanline_event(event_addr: usize);
+                #[link_name = "func_08092D8C"]
+                fn start_task(slot: u8, function: usize);
+                #[link_name = "func_080928CC"]
+                fn queue_deferred_callback(callback: i32, argument: i32) -> usize;
             }
 
             assert_eq!(game_init_at_mode(ptr::null(), 0), 0);
+            assert_eq!(
+                native_is_strict_callbacks(),
+                1,
+                "expected ZOIDS_STRICT_CALLBACKS=1 by default in tests"
+            );
             native_reset_unresolved_callback_count();
 
-            // Sentinel 0 and known IWRAM RNG 0x03000931 must not count as unresolved.
+            // Sentinel 0 and known IWRAM RNG 0x03000931 must succeed even in strict mode.
             assert_eq!(call_function_r0(0), 0);
             let _ = call_function_r0(0x0300_0931);
             assert_eq!(native_get_unresolved_callback_count(), 0);
 
-            // Unmapped ROM and IWRAM addresses must be recorded.
+            // Disable abort temporarily to verify counting on unresolved & out-of-range args.
+            native_set_strict_callbacks(0);
             assert_eq!(call_function_r0(0x08DE_AD01), 0);
             assert_eq!(call_function_r0(0x0300_7771), 0);
             assert_eq!(native_get_unresolved_callback_count(), 2);
 
+            // Insertion-time validation in InsertScanlineEvent, StartTask, and QueueDeferredCallback
+            init_scanline_events();
+            insert_scanline_event(0x0000_1234); // out of GBA range
+            start_task(1, 0x2800_0000); // out of GBA range
+            assert_eq!(queue_deferred_callback(0x0000_5678u32 as i32, 0), usize::MAX);
+            assert_eq!(native_get_unresolved_callback_count(), 5);
+
+            native_set_strict_callbacks(-1);
             native_reset_unresolved_callback_count();
         }
     }

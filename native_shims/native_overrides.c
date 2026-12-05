@@ -97,6 +97,13 @@ struct NativeScanlineEvent {
 
 void InsertScanlineEvent(uintptr_t event_addr) asm("func_080925A4");
 void InsertScanlineEvent(uintptr_t event_addr) {
+    if (!native_validate_gba_ptr(event_addr, 1, "InsertScanlineEvent(event)")) {
+        return;
+    }
+    u32 cb = *(const volatile u32 *)GBA_PTR(event_addr + 4u);
+    if (!native_validate_callback((uintptr_t)cb, "InsertScanlineEvent(callback)")) {
+        return;
+    }
     u32 inserted_addr = (u32)event_addr;
     struct NativeScanlineEvent *inserted = (struct NativeScanlineEvent *)GBA_PTR(inserted_addr);
     u32 *head_ptr = (u32 *)GBA_PTR(0x03000880u);
@@ -180,6 +187,9 @@ void InitDeferredCallbacks(void) {
 
 uintptr_t QueueDeferredCallback(s32 callback, s32 argument) asm("func_080928CC");
 uintptr_t QueueDeferredCallback(s32 callback, s32 argument) {
+    if (!native_validate_callback((uintptr_t)(u32)callback, "QueueDeferredCallback")) {
+        return (uintptr_t)-1;
+    }
     struct NativeDeferredCallback *entries = (struct NativeDeferredCallback *)GBA_PTR(0x030009F0u);
     for (int i = 0; entries[i].next != 0; i++) {
         if (entries[i].callback == -1) {

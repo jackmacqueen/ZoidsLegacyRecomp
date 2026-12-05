@@ -162,6 +162,9 @@ void StartTaskWithArgument(s32 task_slot, uintptr_t function, s32 argument) {
     if (slot >= NATIVE_TASK_CONTEXT_COUNT) {
         return;
     }
+    if (!native_validate_callback(function, "StartTaskWithArgument")) {
+        return;
+    }
 
     struct NativeTaskContext *contexts = (struct NativeTaskContext *)GBA_PTR(TASK_CONTEXTS_ADDR);
     u32 *task_functions = (u32 *)GBA_PTR(TASK_FUNCTIONS_ADDR);
@@ -203,6 +206,8 @@ static void task_fiber_trampoline(int slot) {
         void *resolved = native_lookup_rom_func(contexts[slot].resume_pc);
         if (resolved) {
             fn = (void (*)(void))resolved;
+        } else {
+            native_validate_callback((uintptr_t)contexts[slot].resume_pc, "task_fiber_trampoline");
         }
     }
     fn();

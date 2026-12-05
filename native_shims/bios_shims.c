@@ -273,6 +273,7 @@ void func_080ECBBC(uintptr_t src, uintptr_t dst, u32 len) {
 static uint32_t g_unresolved_callback_count = 0;
 static uint32_t g_logged_missing_callbacks[128];
 static size_t g_logged_missing_count = 0;
+static int g_strict_callbacks_override = -1;
 
 uint32_t native_get_unresolved_callback_count(void) {
     return g_unresolved_callback_count;
@@ -281,6 +282,18 @@ uint32_t native_get_unresolved_callback_count(void) {
 void native_reset_unresolved_callback_count(void) {
     g_unresolved_callback_count = 0;
     g_logged_missing_count = 0;
+}
+
+void native_set_strict_callbacks(int enabled) {
+    g_strict_callbacks_override = enabled;
+}
+
+int native_is_strict_callbacks(void) {
+    if (g_strict_callbacks_override != -1) {
+        return g_strict_callbacks_override;
+    }
+    const char *strict = getenv("ZOIDS_STRICT_CALLBACKS");
+    return (strict && strict[0] != '\0' && strcmp(strict, "0") != 0) ? 1 : 0;
 }
 
 static const char *gba_addr_region_name(u32 addr) {
@@ -310,11 +323,43 @@ static void report_unresolved_callback(u32 addr32, void *caller_ret) {
                 gba_addr_region_name(addr32), addr32, (syms && syms[0]) ? syms[0] : "?");
         free(syms);
     }
-    const char *strict = getenv("ZOIDS_STRICT_CALLBACKS");
-    if (strict && strict[0] != '\0' && strcmp(strict, "0") != 0) {
+    if (native_is_strict_callbacks()) {
         fflush(stderr);
         abort();
     }
+}
+
+static void *resolve_callback_impl(uintptr_t addr_or_fn, void *caller_ret, const char *site);
+
+int native_validate_gba_ptr(uintptr_t addr, int allow_native_stack, const char *site) {
+    if (native_is_gba_ptr_range(addr)) {
+        return 1;
+    }
+    if (allow_native_stack && addr >= NATIVE_STACK_BASE && addr < (NATIVE_STACK_BASE + NATIVE_STACK_SIZE)) {
+        return 1;
+    }
+    g_unresolved_callback_count++;
+    fprintf(stderr,
+            "[bios_shims] ERROR: invalid GBA pointer 0x%llX in %s (expected 0x02000000..0x0E010000)\n",
+            (unsigned long long)addr, site ? site : "?");
+    if (native_is_strict_callbacks()) {
+        fflush(stderr);
+        abort();
+    }
+    return 0;
+}
+
+int native_validate_callback(uintptr_t addr_or_fn, const char *site) {
+    if (addr_or_fn == 0 || addr_or_fn == (uintptr_t)-1 || addr_or_fn == 0xFFFFFFFFu) {
+        return 1;
+    }
+    if ((uint64_t)addr_or_fn > 0xFFFFFFFFULL) {
+        return 1;
+    }
+    if (!native_is_gba_ptr_range(addr_or_fn)) {
+        return native_validate_gba_ptr(addr_or_fn, 0, site);
+    }
+    return resolve_callback_impl(addr_or_fn, __builtin_return_address(0), site) != NULL;
 }
 
 /* IWRAM HBlank callback thunks copied from ROM (0x08000638 / 0x080006A8 / 0x080007A4) */
@@ -353,6 +398,11 @@ static s32 native_hblank_battle_window_cb(void) {
 }
 
 static void *resolve_callback(uintptr_t addr_or_fn, void *caller_ret) {
+    return resolve_callback_impl(addr_or_fn, caller_ret, "CallFunctionR*");
+}
+
+static void *resolve_callback_impl(uintptr_t addr_or_fn, void *caller_ret, const char *site) {
+    (void)site;
     if (addr_or_fn == 0 || addr_or_fn == (uintptr_t)-1 || addr_or_fn == 0xFFFFFFFFu) {
         return NULL;
     }

@@ -50,7 +50,10 @@
 #define REG_WAITCNT_ADDR    0x04000204u
 #define REG_IME_ADDR        0x04000208u
 
-/* Helper for casting 32-bit GBA address to pointer without sign-extension. */
+/* Helper for checking 32-bit GBA bus range (EWRAM..SRAM) and casting without sign-extension. */
+static inline int native_is_gba_ptr_range(uintptr_t addr) {
+    return addr >= GBA_EWRAM_BASE && addr < 0x0E010000u;
+}
 #define GBA_PTR(addr) ((void *)(uintptr_t)(uint32_t)(addr))
 
 #ifdef __cplusplus
@@ -76,6 +79,10 @@ int native_has_scanline_states(void);
 void *native_lookup_rom_func(uint32_t rom_addr);
 uint32_t native_get_unresolved_callback_count(void);
 void native_reset_unresolved_callback_count(void);
+void native_set_strict_callbacks(int enabled);
+int native_is_strict_callbacks(void);
+int native_validate_callback(uintptr_t addr_or_fn, const char *site);
+int native_validate_gba_ptr(uintptr_t addr, int allow_native_stack, const char *site);
 
 /* Task scheduler & VBlank bridge */
 void native_scheduler_init(void);

@@ -83,154 +83,22 @@ void RemoveBattleEffect_gba(u32 side_arg, u32 unit_slot_arg, u32 effect_slot_arg
 }
 
 extern void YieldTaskForUpdates(u16 frames) asm("func_080ED17C");
+extern void PrintWindowNumber(s32 value, u8 digit_width, u8 text_color, u8 format_flags, s32 window_id) asm("func_080984C4");
+extern void PrintWindowNumberAt(s32 value, u8 digit_width, u8 text_color, u8 format_flags,
+                                u8 window_id, u16 column, u16 row) asm("func_0809844C");
+extern void HidePlayerSelectionStatusSprites(u8 visible_rows) asm("func_080ACB5C");
+extern void DestroyPlayerSelectionStatusSprites(u8 visible_rows) asm("func_080ACBA0");
 
-void PrintWindowNumber(s32 value, u8 digit_width, u8 text_color, u8 format_flags, s32 window_id) asm("func_080984C4");
-void PrintWindowNumber(s32 value, u8 digit_width, u8 text_color, u8 format_flags, s32 window_id) {
-    FormatNumberText(value, digit_width, format_flags, 0x02021676u);
-    uintptr_t window = GetWindow((u8)window_id);
-    if (window) {
-        *(u8 *)GBA_PTR(window + 18u) = text_color;
-        DrawWindowText(window, 0x02021676u);
-        *(u32 *)GBA_PTR(window) |= 2u;
-        BringWindowToFront((u8)window_id);
-    }
-}
-
-void PrintWindowNumberAt(s32 value, u8 digit_width, u8 text_color, u8 format_flags,
-                         u8 window_id, u16 column, u16 row) asm("func_0809844C");
-void PrintWindowNumberAt(s32 value, u8 digit_width, u8 text_color, u8 format_flags,
-                         u8 window_id, u16 column, u16 row) {
-    FormatNumberText(value, digit_width, format_flags, 0x02021676u);
-    uintptr_t window = GetWindow(window_id);
-    if (window) {
-        *(u16 *)GBA_PTR(window + 12u) = column;
-        *(u16 *)GBA_PTR(window + 14u) = row;
-        *(u8 *)GBA_PTR(window + 18u) = text_color;
-        DrawWindowText(window, 0x02021676u);
-        *(u32 *)GBA_PTR(window) |= 2u;
-        BringWindowToFront(window_id);
-    }
-}
+/* PrintWindowNumber & PrintWindowNumberAt moved to vendor/ZoidsLegacyDecomp/src/ui/ */
 
 /* --------------------------------------------------------------------------
- * Status Menu Helpers (32-bit EWRAM sprite slots & weapon modifier math)
+ * Status Menu Helpers (weapon modifier math; sprite helpers moved to ZoidsLegacyDecomp/src/ui/)
  * -------------------------------------------------------------------------- */
-void CreatePlayerSelectionStatusSprites(s32 visible_rows, s32 marker_column, s32 first_row) asm("func_080ACA8C");
-void CreatePlayerSelectionStatusSprites(s32 visible_rows, s32 marker_column, s32 first_row) {
-    u32 count = (u8)visible_rows;
-    s16 col = (s16)marker_column;
-    s16 row = (s16)first_row;
-    u32 *team_sprites = (u32 *)GBA_PTR(0x02032A88u);
-    u32 *new_sprites = (u32 *)GBA_PTR(0x02032AA8u);
-    for (u32 i = 0; i < count; i++) {
-        s32 y = row * 8 + (s32)i * 16;
-        team_sprites[i] = CreateSprite(0x081053C4u, 0x081053D0u, 0, col * 8, y, 0x2C2, 15, 0x108, 0);
-        new_sprites[i] = CreateSprite(0x081053ECu, 0x081053F8u, 0, (col - 1) * 8, y, 0x2C4, 15, 0x00200108, 0);
-    }
-}
+extern void CreatePlayerSelectionStatusSprites(s32 visible_rows, s32 marker_column, s32 first_row) asm("func_080ACA8C");
+extern void UpdateZoidSelectionStatusSprites(s32 visible_rows, s32 first_visible_index) asm("func_080ACBDC");
+extern void UpdatePilotSelectionStatusSprites(s32 visible_rows, s32 first_visible_index) asm("func_080ACCC4");
 
-void HidePlayerSelectionStatusSprites(u8 visible_rows) asm("func_080ACB5C");
-void HidePlayerSelectionStatusSprites(u8 visible_rows) {
-    u32 *team_sprites = (u32 *)GBA_PTR(0x02032A88u);
-    u32 *new_sprites = (u32 *)GBA_PTR(0x02032AA8u);
-    for (u8 i = 0; i < visible_rows; i++) {
-        if (team_sprites[i]) *(u32 *)GBA_PTR(team_sprites[i]) |= 0x20000u;
-        if (new_sprites[i]) *(u32 *)GBA_PTR(new_sprites[i]) |= 0x20000u;
-    }
-}
-
-void DestroyPlayerSelectionStatusSprites(u8 visible_rows) asm("func_080ACBA0");
-void DestroyPlayerSelectionStatusSprites(u8 visible_rows) {
-    u32 *team_sprites = (u32 *)GBA_PTR(0x02032A88u);
-    u32 *new_sprites = (u32 *)GBA_PTR(0x02032AA8u);
-    for (u8 i = 0; i < visible_rows; i++) {
-        if (team_sprites[i]) { DestroySprite(team_sprites[i]); team_sprites[i] = 0u; }
-        if (new_sprites[i]) { DestroySprite(new_sprites[i]); new_sprites[i] = 0u; }
-    }
-}
-
-static void update_selection_status_sprites(s32 visible_rows, s32 first_visible_index,
-                                            u32 count_addr, u32 slots_addr,
-                                            u32 records_addr, u32 record_stride, u32 flags_off) {
-    u32 rows = (u8)visible_rows;
-    s32 first = (s16)first_visible_index;
-    u8 sel_count = *(const u8 *)GBA_PTR(count_addr);
-    const u8 *sel_slots = (const u8 *)GBA_PTR(slots_addr);
-    u32 *team_sprites = (u32 *)GBA_PTR(0x02032A88u);
-    u32 *new_sprites = (u32 *)GBA_PTR(0x02032AA8u);
-    for (u32 i = 0; i < rows; i++) {
-        s32 idx = first + (s32)i;
-        if (idx >= 0 && idx < (s32)sel_count) {
-            u16 flags = *(const u16 *)GBA_PTR(records_addr + (u32)sel_slots[idx] * record_stride + flags_off);
-            if (team_sprites[i]) {
-                if (flags & 0x04u) *(u32 *)GBA_PTR(team_sprites[i]) &= ~0x20000u;
-                else *(u32 *)GBA_PTR(team_sprites[i]) |= 0x20000u;
-            }
-            if (new_sprites[i]) {
-                if (flags & 0x01u) *(u32 *)GBA_PTR(new_sprites[i]) &= ~0x20000u;
-                else *(u32 *)GBA_PTR(new_sprites[i]) |= 0x20000u;
-            }
-        } else {
-            if (team_sprites[i]) *(u32 *)GBA_PTR(team_sprites[i]) |= 0x20000u;
-            if (new_sprites[i]) *(u32 *)GBA_PTR(new_sprites[i]) |= 0x20000u;
-        }
-    }
-}
-
-void UpdateZoidSelectionStatusSprites(s32 visible_rows, s32 first_visible_index) asm("func_080ACBDC");
-void UpdateZoidSelectionStatusSprites(s32 visible_rows, s32 first_visible_index) {
-    update_selection_status_sprites(visible_rows, first_visible_index, 0x02032272u, 0x020321A4u, 0x020218E8u, 0x70u, 8u);
-}
-
-void UpdatePilotSelectionStatusSprites(s32 visible_rows, s32 first_visible_index) asm("func_080ACCC4");
-void UpdatePilotSelectionStatusSprites(s32 visible_rows, s32 first_visible_index) {
-    update_selection_status_sprites(visible_rows, first_visible_index, 0x020322A7u, 0x02032273u, 0x02027378u, 0x40u, 2u);
-}
-
-void ApplyPilotWeaponModifiers(void *unit_arg, void *pilot_arg, void *aux_arg, u32 eq_id, void *wstats_arg) asm("func_080E6994");
-void ApplyPilotWeaponModifiers(void *unit_arg, void *pilot_arg, void *aux_arg, u32 eq_id, void *wstats_arg) {
-    (void)eq_id;
-    u8 *unit = (u8 *)unit_arg;
-    u8 *pilot = (u8 *)pilot_arg;
-    u8 *aux = (u8 *)aux_arg;
-    u8 *ws = (u8 *)wstats_arg;
-    if (!pilot || (*(u16 *)(ws + 2) & 1u)) return;
-
-    u8 eff_lvl = pilot[0x30];
-    s32 w_flags = *(s32 *)(ws + 4);
-    if ((s16)FindAbilityValue(pilot, 3, unit[0]) != 0) eff_lvl += 5;
-    if ((s16)FindAbilityValue(pilot, 4, unit[0]) != 0) eff_lvl += 10;
-    if ((s16)FindAbilityValue(pilot, 5, unit[0]) != 0) eff_lvl += 20;
-    if (aux) eff_lvl += aux[0x28];
-    if (eff_lvl > 99u) eff_lvl = 99u;
-
-    s16 acc_bonus = *(s16 *)(pilot + 0x3A);
-    static const s8 acc_ids[] = { -23, -24, 33, -25, -26, -27, -28, -29, -30, 34, 35, 36, 37, 38, 39 };
-    for (u32 i = 0; i < sizeof(acc_ids) / sizeof(acc_ids[0]); i++) {
-        s32 id = acc_ids[i] < 0 ? -acc_ids[i] : acc_ids[i];
-        s32 d = FindAbilityValue(pilot, id, w_flags);
-        acc_bonus = (s16)(acc_ids[i] < 0 ? (acc_bonus - d) : (acc_bonus + d));
-    }
-    *(s16 *)(ws + 0xC) = (s16)(*(s16 *)(ws + 0xC) + ScaleByPercent(*(s16 *)(ws + 0xC), acc_bonus));
-    if (eff_lvl < unit[0x39]) {
-        *(s16 *)(ws + 0xC) = (s16)DivideSigned32((s32)*(s16 *)(ws + 0xC) * eff_lvl, unit[0x39]);
-    }
-    if (aux) {
-        *(s16 *)(ws + 0xA) = (s16)(*(s16 *)(ws + 0xA) + ScaleByPercent(*(s16 *)(ws + 0xA), *(s16 *)(aux + 0x2C)));
-    }
-    if (*(s16 *)(ws + 0x10) != 0) {
-        static const u8 ep_ids[] = { 6, 7, 8, 9, 10, 11 };
-        static const u8 ep_pcts[] = { 90, 70, 50, 90, 70, 50 };
-        for (u32 i = 0; i < 6; i++) {
-            if ((s16)FindAbilityValue(pilot, ep_ids[i], w_flags) != 0) {
-                *(s16 *)(ws + 0x10) = (s16)ScaleByPercent(*(s16 *)(ws + 0x10), ep_pcts[i]);
-            }
-        }
-        if (*(s16 *)(ws + 0x10) == 0) *(s16 *)(ws + 0x10) = 1;
-    }
-    if (*(s16 *)(ws + 0xA) > 9999) *(s16 *)(ws + 0xA) = 9999;
-    if (*(s16 *)(ws + 0xC) > *(s16 *)(ws + 0xE)) *(s16 *)(ws + 0xC) = *(s16 *)(ws + 0xE);
-}
+extern void ApplyPilotWeaponModifiers(void *unit_arg, void *pilot_arg, void *aux_arg, u32 eq_id, void *wstats_arg) asm("func_080E6994");
 
 /* --------------------------------------------------------------------------
  * Submenu stubs (return immediately back to the Pause Menu)
@@ -325,96 +193,8 @@ void DrawEquipmentStats(u32 equipment_stats_addr, u8 window_id, u8 layout_id) {
     PrintWindowNumberAt(*(const s16 *)(eq + 18), 3, 0, 0xA, window_id, layout[22], layout[23]);
 }
 
-void BuildUnlockedZoidModelSelection(u8 recipe_filter_mode) asm("func_080B65E4");
-void BuildUnlockedZoidModelSelection(u8 recipe_filter_mode) {
-    const u8 *sort_records = (const u8 *)GBA_PTR(0x087AFCC4u);
-    const u8 *shop_records = (const u8 *)GBA_PTR(0x087B1E04u);
-    const u32 *unlocked = (const u32 *)GBA_PTR(0x02021858u);
-    u8 *selected = (u8 *)GBA_PTR(0x0203237Au);
-    u8 *count = (u8 *)GBA_PTR(0x02032411u);
-    *count = 0u;
-
-    for (s32 i = 1; i <= 151; i++) {
-        if (unlocked[i / 32] & (1u << (i % 32))) {
-            u8 base_id = shop_records[i * 12];
-            if (recipe_filter_mode == 0u ||
-                (recipe_filter_mode == 1u && base_id != 200u && base_id != 201u) ||
-                (recipe_filter_mode == 2u && (base_id == 200u || base_id == 201u))) {
-                selected[(*count)++] = (u8)i;
-            }
-        }
-    }
-    for (s32 i = 0; i < (s32)*count; i++) {
-        u8 cur = selected[i];
-        const u8 *cur_rec = sort_records + (u32)cur * 0x38u;
-        u8 cur_key = cur_rec[0] & 63u;
-        s32 prev = i - 1;
-        while (prev >= 0) {
-            u8 ear = selected[prev];
-            const u8 *ear_rec = sort_records + (u32)ear * 0x38u;
-            u8 ear_key = ear_rec[0] & 63u;
-            if (cur_key < ear_key || (cur_key == ear_key && cur_rec[1] < ear_rec[1])) {
-                selected[prev + 1] = ear;
-                prev--;
-            } else {
-                break;
-            }
-        }
-        selected[prev + 1] = cur;
-    }
-}
-
-static void print_padded_name(u8 wid, const void *text, u8 target_cols) {
-    u8 cols = CountEncodedTextGlyphs((uintptr_t)text);
-    for (u8 c = 0; c < target_cols - cols && cols < target_cols; c++) {
-        PrintWindowText(0x081061C4u, 0, wid);
-    }
-    PrintWindowText((uintptr_t)text, 0, wid);
-}
-
-void DrawZoidDevelopmentRequirements(u32 recipe_addr, s32 window_id) asm("func_080AC87C");
-void DrawZoidDevelopmentRequirements(u32 recipe_addr, s32 window_id) {
-    const u8 *recipe = (const u8 *)GBA_PTR(recipe_addr);
-    u8 wid = (u8)window_id;
-    const u32 *zoid_names = (const u32 *)GBA_PTR(0x087EDF90u); /* wait: check gZoidNameTable via extern */
-    (void)zoid_names;
-    extern u32 gZoidNameTable[];
-    const u32 *core_names = (const u32 *)GBA_PTR(0x087EEE60u);
-    u8 *buf = (u8 *)GBA_PTR(0x02030564u);
-
-    SetWindowTextPosition(wid, 0, 2);
-    u8 base_id = recipe[0];
-    if (base_id <= 151u) {
-        CopyString(buf, (const void *)GBA_PTR(gZoidNameTable[base_id]));
-    } else if (base_id == 200u) {
-        CopyBytes(buf, (const void *)GBA_PTR(0x081061C8u), 0x1B);
-    } else if (base_id == 201u) {
-        CopyBytes(buf, (const void *)GBA_PTR(0x081061E4u), 0x17);
-    }
-    print_padded_name(wid, buf, 13);
-
-    SetWindowTextPosition(wid, 0, 6);
-    if (recipe[1] == 0u && recipe[2] == 0u) {
-        PrintWindowText(0x08106200u, 0, wid);
-    } else if (recipe[1] != 0u) {
-        print_padded_name(wid, GBA_PTR(core_names[recipe[1]]), 13);
-        SetWindowTextPosition(wid, 0, 8);
-        if (recipe[2] != 0u) {
-            print_padded_name(wid, GBA_PTR(core_names[recipe[2]]), 13);
-        } else {
-            PrintWindowText(0x08106210u, 0, wid);
-        }
-    } else {
-        print_padded_name(wid, GBA_PTR(core_names[recipe[2]]), 13);
-        PrintWindowTextAt(0x08106210u, 0, wid, 0, 8);
-    }
-    PrintWindowNumberAt(*(const s32 *)(recipe + 4), 7, 0, 2, wid, 5, 10);
-    if (base_id == 200u || base_id == 201u) {
-        PrintWindowTextAt(0x08106224u, 1, wid, 0, 12);
-    } else {
-        PrintWindowTextAt(0x08106210u, 1, wid, 0, 12);
-    }
-}
+extern void BuildUnlockedZoidModelSelection(u8 recipe_filter_mode) asm("func_080B65E4");
+extern void DrawZoidDevelopmentRequirements(u32 recipe_addr, s32 window_id) asm("func_080AC87C");
 
 u8 ShowZoidModelStatsAndEquipment(u32 base_record_addr, u8 play_confirmation_sound) asm("func_080B0354");
 u8 ShowZoidModelStatsAndEquipment(u32 base_record_addr, u8 play_confirmation_sound) {

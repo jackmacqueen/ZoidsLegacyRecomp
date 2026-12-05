@@ -311,98 +311,11 @@ void StartBattleCameraTransition(u8 camera_mode, u8 side_id, u8 unit_id, u8 imme
     *(u8 *)GBA_PTR(BATTLE_CAMERA_DONE_ADDR) = 0u;
 }
 
-void InitializeBattleFieldDisplay(void) asm("func_080BB940");
-void InitializeBattleFieldDisplay(void) {
-    *(s16 *)GBA_PTR(0x0300004Cu) = 0x1741;
-    *(s16 *)GBA_PTR(0x04000008u) = 0x87;
-    *(s16 *)GBA_PTR(0x0400000Cu) = 0x218B;
-    ClearSpritePools();
-    CreateBattleUnitSprites();
-    InitializeWindowGraphics(1, 2, 0x80, 0x340, 0x3C0, 2, 0xE, 0, 0x3E6, 0xF);
-    *(volatile u8 *)GBA_PTR(0x02030666u) = 0u; /* window 1 reset; force EventShowText to reopen it */
-    LoadBattleTerrainAndSkyGraphics(gBattleSetup[1], 2, 1, 1, 0);
-    ConfigureDisplayWindows(1, 0, 0, 0, 0, 0, 0x3B, 0x3E);
-    BiosCpuFastSet(0x08277CE4u, 0x050003C0u, 8);
-    /* ResetBattleUnitPopupSlots */
-    for (u32 i = 0; i < 6; i++) {
-        *(s32 *)GBA_PTR(0x02033E18u + i * 4u) = 0;
-    }
-    *(s8 *)GBA_PTR(0x03000075u) = 2;
-    *(s8 *)GBA_PTR(0x0300603Du) = 2;
-    StartTask(7, 0x080BB8EDu);
-}
+extern void InitializeBattleFieldDisplay(void) asm("func_080BB940");
 
-struct EventBattleUnitSpritePosCmd {
-    u8 opcode;
-    u8 model_id;
-    u8 palette_variant;
-    u8 sprite_index;
-    u8 world_x_low;
-    u8 world_x_high;
-    u8 world_z_low;
-    u8 world_z_high;
-    u8 flip_x;
-} __attribute__((packed));
+extern s32 EventCreateBattleUnitSpriteAtPosition(s32 script_slot, void **script_cursor) asm("func_080A26A4");
 
-s32 EventCreateBattleUnitSpriteAtPosition(s32 script_slot, struct EventBattleUnitSpritePosCmd **script_cursor) asm("func_080A26A4");
-s32 EventCreateBattleUnitSpriteAtPosition(s32 script_slot, struct EventBattleUnitSpritePosCmd **script_cursor) {
-    u8 slot = (u8)script_slot;
-    const struct EventBattleUnitSpritePosCmd *cmd = *script_cursor;
-
-    u8 sprite_index = cmd->sprite_index;
-    u8 side = (u8)DivideUnsigned32(sprite_index, 6u);
-    u8 unit_slot = (u8)ModuloUnsigned32(sprite_index, 6u);
-
-    LoadZoidIconGraphics(cmd->model_id, cmd->palette_variant, (s32)sprite_index << 6, sprite_index);
-
-    u8 size_class = *(const u8 *)GBA_PTR(EVENT_ZOID_BASE_RECORDS_ADDR + (u32)cmd->model_id * 56u + 2u);
-    s32 flags = (3 - (s32)ModuloUnsigned32(unit_slot, 3u)) << 6;
-    u32 callback;
-    if (size_class == ZOID_SIZE_DOUBLE_ICON) {
-        flags |= 0x00080308;
-        callback = 0x080BAE19u;
-    } else {
-        flags |= 0x00000308;
-        callback = 0x080BADD5u;
-    }
-    if (cmd->flip_x != 0) {
-        flags |= 0x8000; /* BATTLE_SPRITE_FLIP_X */
-    }
-
-    u32 unit_sprite = CreateSprite(0x0821024Cu, 0x08210258u, 0, 0, 0,
-                                   (u16)((u32)sprite_index << 6), sprite_index, flags, (s32)callback);
-
-    u32 *unit_slots = (u32 *)GBA_PTR(BATTLE_UNIT_SPRITES_ADDR);
-    u32 slot_idx = (u32)side * 6u + (u32)unit_slot;
-    unit_slots[slot_idx] = unit_sprite;
-
-    if (unit_sprite != 0u) {
-        s32 coord_x = ((s32)cmd->world_x_high << 8) + (s32)cmd->world_x_low;
-        if (cmd->world_x_high & 0x80u) {
-            coord_x -= 0x10000;
-        }
-        s32 coord_z = ((s32)cmd->world_z_high << 8) + (s32)cmd->world_z_low;
-        if (cmd->world_z_high & 0x80u) {
-            coord_z -= 0x10000;
-        }
-        *(s32 *)GBA_PTR(unit_sprite + 40u) = coord_x << 8;
-        *(s32 *)GBA_PTR(unit_sprite + 44u) = 0;
-        *(s32 *)GBA_PTR(unit_sprite + 48u) = coord_z << 8;
-    }
-
-    ((u8 *)GBA_PTR(BATTLE_UNIT_MOTION_ADDR))[slot_idx] = 0u;
-
-    u8 *unit_rec = (u8 *)GBA_PTR(0x02034B4Cu + (u32)side * 0x1380u + (u32)unit_slot * 0x270u);
-    unit_rec[0] = cmd->model_id;
-    unit_rec[1] = cmd->palette_variant;
-    *(u16 *)(unit_rec + 4) = 0u;
-
-    SeekEventCommand(slot, -1, 0);
-    return 0;
-}
-
-void UpdateBattleUnitGaugeGraphics(void) asm("func_080BAB3C");
-void UpdateBattleUnitGaugeGraphics(void) {}
+extern void UpdateBattleUnitGaugeGraphics(void) asm("func_080BAB3C");
 
 void ApplyBattleEquipmentEffects(void *cmds, s32 side, s32 slot, s32 target_side, s32 target_slot) asm("func_080BEE04");
 void ApplyBattleEquipmentEffects(void *cmds, s32 side, s32 slot, s32 target_side, s32 target_slot) {
