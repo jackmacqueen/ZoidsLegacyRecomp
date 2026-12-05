@@ -367,9 +367,25 @@ pub fn render_frame_with_ram(
     iwram: &[u8],
     out_rgba: &mut [u8],
 ) {
-    debug_assert_eq!(out_rgba.len(), SCREEN_WIDTH * SCREEN_HEIGHT * 4);
+    render_frame_with_scanlines(io, palette, vram, oam, ewram, iwram, None, out_rgba);
+}
 
-    let dispcnt = read_u16(io, 0x00);
+/// Render one GBA frame, using per-scanline IO/backdrop snapshots when available.
+pub fn render_frame_with_scanlines(
+    io: &[u8],
+    palette: &[u16],
+    vram: &[u8],
+    oam: &[u8],
+    ewram: &[u8],
+    iwram: &[u8],
+    scanlines: Option<&[crate::ffi::ScanlineState]>,
+    out_rgba: &mut [u8],
+) {
+    debug_assert_eq!(out_rgba.len(), SCREEN_WIDTH * SCREEN_HEIGHT * 4);
+    let scanlines = scanlines.filter(|s| s.len() >= SCREEN_HEIGHT);
+    let base_io = scanlines.map_or(io, |s| &s[0].io);
+
+    let dispcnt = read_u16(base_io, 0x00);
     // Forced blank displays white
     if (dispcnt & (1 << 7)) != 0 {
         out_rgba.fill(255);
@@ -430,10 +446,10 @@ pub fn render_frame_with_ram(
     let bldalpha = read_u16(io, 0x52);
     let bldy = read_u16(io, 0x54);
 
-    let bld_mode = (bldcnt >> 6) & 3;
-    let eva = (bldalpha & 0x1F).min(16);
-    let evb = ((bldalpha >> 8) & 0x1F).min(16);
-    let evy = (bldy & 0x1F).min(16);
+    let _bld_mode = (bldcnt >> 6) & 3;
+    let _eva = (bldalpha & 0x1F).min(16);
+    let _evb = ((bldalpha >> 8) & 0x1F).min(16);
+    let _evy = (bldy & 0x1F).min(16);
 
     let bg_avail = [
         (dispcnt & (1 << 8)) != 0 && (mode == 0 || mode == 1),
@@ -476,7 +492,57 @@ pub fn render_frame_with_ram(
     let backdrop_col = palette[0];
 
     for y in 0..SCREEN_HEIGHT {
-        let (row_win0h, row_win1h, row_win0v, row_win1v) = if scanline_win_active {
+        let row_io = scanlines.map_or(io, |s| &s[y].io);
+        let row_dispcnt = if scanlines.is_some() { read_u16(row_io, 0x00) } else { dispcnt };
+        let row_mode = row_dispcnt & 7;
+        let row_bg_cnt = if scanlines.is_some() {
+            [read_u16(row_io, 0x08), read_u16(row_io, 0x0A), read_u16(row_io, 0x0C), read_u16(row_io, 0x0E)]
+        } else {
+            bg_cnt
+        };
+        let row_bg_hofs = if scanlines.is_some() {
+            [read_u16(row_io, 0x10), read_u16(row_io, 0x14), read_u16(row_io, 0x18), read_u16(row_io, 0x1C)]
+        } else {
+            bg_hofs
+        };
+        let row_bg_vofs = if scanlines.is_some() {
+            [read_u16(row_io, 0x12), read_u16(row_io, 0x16), read_u16(row_io, 0x1A), read_u16(row_io, 0x1E)]
+        } else {
+            bg_vofs
+        };
+        let row_bg_avail = if scanlines.is_some() {
+            [
+                (row_dispcnt & (1 << 8)) != 0 && (row_mode == 0 || row_mode == 1),
+                (row_dispcnt & (1 << 9)) != 0 && (row_mode == 0 || row_mode == 1),
+                (row_dispcnt & (1 << 10)) != 0 && (row_mode <= 2),
+                (row_dispcnt & (1 << 11)) != 0 && (row_mode == 0 || row_mode == 2),
+            ]
+        } else {
+            bg_avail
+        };
+        let row_win0_en = (row_dispcnt & (1 << 13)) != 0;
+        let row_win1_en = (row_dispcnt & (1 << 14)) != 0;
+        let row_winobj_en = (row_dispcnt & (1 << 15)) != 0;
+        let row_any_win = row_win0_en || row_win1_en || row_winobj_en;
+        let row_winin = if scanlines.is_some() { read_u16(row_io, 0x48) } else { winin };
+        let row_winout = if scanlines.is_some() { read_u16(row_io, 0x4A) } else { winout };
+        let row_bldcnt = if scanlines.is_some() { read_u16(row_io, 0x50) } else { bldcnt };
+        let row_bldalpha = if scanlines.is_some() { read_u16(row_io, 0x52) } else { bldalpha };
+        let row_bldy = if scanlines.is_some() { read_u16(row_io, 0x54) } else { bldy };
+        let row_bld_mode = (row_bldcnt >> 6) & 3;
+        let row_eva = (row_bldalpha & 0x1F).min(16);
+        let row_evb = ((row_bldalpha >> 8) & 0x1F).min(16);
+        let row_evy = (row_bldy & 0x1F).min(16);
+        let row_backdrop = scanlines.map_or(backdrop_col, |s| s[y].backdrop);
+
+        let (row_win0h, row_win1h, row_win0v, row_win1v) = if let Some(sl) = scanlines {
+            (
+                read_u16(&sl[y].io, 0x40),
+                read_u16(&sl[y].io, 0x42),
+                read_u16(&sl[y].io, 0x44),
+                read_u16(&sl[y].io, 0x46),
+            )
+        } else if scanline_win_active {
             let off = scanline_win_base + y * 8;
             (
                 read_ewram_u16(ewram, off),
@@ -487,10 +553,21 @@ pub fn render_frame_with_ram(
         } else {
             (win0h, win1h, win0v, win1v)
         };
-        let win0_y = win0_en && in_window_range(y as i32, row_win0v);
-        let win1_y = win1_en && in_window_range(y as i32, row_win1v);
+        let win0_y = row_win0_en && in_window_range(y as i32, row_win0v);
+        let win1_y = row_win1_en && in_window_range(y as i32, row_win1v);
 
-        let bg2_row = if let Some(base) = persp_base {
+        let bg2_row = if let Some(sl) = scanlines {
+            if y > 0 && sl[y].io[0x20..0x30] != sl[0].io[0x20..0x30] {
+                AffineRowParams {
+                    pa: read_i16(row_io, 0x20) as i32,
+                    pc: read_i16(row_io, 0x24) as i32,
+                    ref_x: read_i28_fixed(row_io, 0x28),
+                    ref_y: read_i28_fixed(row_io, 0x2C),
+                }
+            } else {
+                affine_row_from_io(2, row_io, y)
+            }
+        } else if let Some(base) = persp_base {
             let off = base + y * 16;
             AffineRowParams {
                 pa: read_ewram_i16(ewram, off) as i32,
@@ -501,8 +578,21 @@ pub fn render_frame_with_ram(
         } else {
             affine_row_from_io(2, io, y)
         };
-        let bg3_row = if mode == 2 && bg_avail[3] {
-            affine_row_from_io(3, io, y)
+        let bg3_row = if row_mode == 2 && row_bg_avail[3] {
+            if let Some(sl) = scanlines {
+                if y > 0 && sl[y].io[0x30..0x40] != sl[0].io[0x30..0x40] {
+                    AffineRowParams {
+                        pa: read_i16(row_io, 0x30) as i32,
+                        pc: read_i16(row_io, 0x34) as i32,
+                        ref_x: read_i28_fixed(row_io, 0x38),
+                        ref_y: read_i28_fixed(row_io, 0x3C),
+                    }
+                } else {
+                    affine_row_from_io(3, row_io, y)
+                }
+            } else {
+                affine_row_from_io(3, io, y)
+            }
         } else {
             AffineRowParams { pa: 0, pc: 0, ref_x: 0, ref_y: 0 }
         };
@@ -510,27 +600,27 @@ pub fn render_frame_with_ram(
         for x in 0..SCREEN_WIDTH {
             let obj = obj_buf[y * SCREEN_WIDTH + x];
 
-            let win_mask: u8 = if !any_win {
+            let win_mask: u8 = if !row_any_win {
                 0x3F
             } else if win0_y && in_window_range(x as i32, row_win0h) {
-                (winin & 0x3F) as u8
+                (row_winin & 0x3F) as u8
             } else if win1_y && in_window_range(x as i32, row_win1h) {
-                ((winin >> 8) & 0x3F) as u8
-            } else if winobj_en && obj.obj_window {
-                ((winout >> 8) & 0x3F) as u8
+                ((row_winin >> 8) & 0x3F) as u8
+            } else if row_winobj_en && obj.obj_window {
+                ((row_winout >> 8) & 0x3F) as u8
             } else {
-                (winout & 0x3F) as u8
+                (row_winout & 0x3F) as u8
             };
 
             // Layer IDs: 0..3 = BG0..3, 4 = OBJ, 5 = Backdrop
             let mut top_layer = 5usize;
             let mut top_prio = 4u8;
-            let mut top_color = backdrop_col;
+            let mut top_color = row_backdrop;
             let mut top_semi = false;
 
             let mut sec_layer = 5usize;
             let mut sec_prio = 4u8;
-            let mut sec_color = backdrop_col;
+            let mut sec_color = row_backdrop;
 
             // Check OBJ first so OBJ wins priority ties against BGs
             if obj.color_idx != 0 && (win_mask & (1 << 4)) != 0 {
@@ -542,20 +632,20 @@ pub fn render_frame_with_ram(
 
             // Check BG0..BG3 in order 0..3
             for bg in 0..4usize {
-                if !bg_avail[bg] || (win_mask & (1 << bg)) == 0 {
+                if !row_bg_avail[bg] || (win_mask & (1 << bg)) == 0 {
                     continue;
                 }
-                let prio = (bg_cnt[bg] & 3) as u8;
+                let prio = (row_bg_cnt[bg] & 3) as u8;
                 // Quick skip if already strictly worse than second-best layer
                 if prio > sec_prio {
                     continue;
                 }
-                let idx = if mode == 0 || (mode == 1 && bg < 2) {
-                    sample_text_bg(bg_cnt[bg], bg_hofs[bg], bg_vofs[bg], x, y, vram)
+                let idx = if row_mode == 0 || (row_mode == 1 && bg < 2) {
+                    sample_text_bg(row_bg_cnt[bg], row_bg_hofs[bg], row_bg_vofs[bg], x, y, vram)
                 } else if bg == 2 {
-                    sample_affine_bg(bg_cnt[2], bg2_row, x, vram)
+                    sample_affine_bg(row_bg_cnt[2], bg2_row, x, vram)
                 } else {
-                    sample_affine_bg(bg_cnt[3], bg3_row, x, vram)
+                    sample_affine_bg(row_bg_cnt[3], bg3_row, x, vram)
                 };
                 if idx == 0 {
                     continue;
@@ -580,31 +670,31 @@ pub fn render_frame_with_ram(
             let allow_fx = (win_mask & (1 << 5)) != 0;
             let (mut r, mut g, mut b) = unpack_bgr555(top_color);
 
-            let first_hit = (bldcnt & (1 << top_layer)) != 0;
-            let second_hit = (bldcnt & (1 << (8 + sec_layer))) != 0;
+            let first_hit = (row_bldcnt & (1 << top_layer)) != 0;
+            let second_hit = (row_bldcnt & (1 << (8 + sec_layer))) != 0;
 
             if top_semi && second_hit {
                 let (r2, g2, b2) = unpack_bgr555(sec_color);
-                r = (((r as u16 * eva + r2 as u16 * evb) >> 4).min(31)) as u8;
-                g = (((g as u16 * eva + g2 as u16 * evb) >> 4).min(31)) as u8;
-                b = (((b as u16 * eva + b2 as u16 * evb) >> 4).min(31)) as u8;
+                r = (((r as u16 * row_eva + r2 as u16 * row_evb) >> 4).min(31)) as u8;
+                g = (((g as u16 * row_eva + g2 as u16 * row_evb) >> 4).min(31)) as u8;
+                b = (((b as u16 * row_eva + b2 as u16 * row_evb) >> 4).min(31)) as u8;
             } else if allow_fx && first_hit {
-                match bld_mode {
+                match row_bld_mode {
                     1 if second_hit => {
                         let (r2, g2, b2) = unpack_bgr555(sec_color);
-                        r = (((r as u16 * eva + r2 as u16 * evb) >> 4).min(31)) as u8;
-                        g = (((g as u16 * eva + g2 as u16 * evb) >> 4).min(31)) as u8;
-                        b = (((b as u16 * eva + b2 as u16 * evb) >> 4).min(31)) as u8;
+                        r = (((r as u16 * row_eva + r2 as u16 * row_evb) >> 4).min(31)) as u8;
+                        g = (((g as u16 * row_eva + g2 as u16 * row_evb) >> 4).min(31)) as u8;
+                        b = (((b as u16 * row_eva + b2 as u16 * row_evb) >> 4).min(31)) as u8;
                     }
                     2 => {
-                        r = (r as u16 + (((31 - r as u16) * evy) >> 4)).min(31) as u8;
-                        g = (g as u16 + (((31 - g as u16) * evy) >> 4)).min(31) as u8;
-                        b = (b as u16 + (((31 - b as u16) * evy) >> 4)).min(31) as u8;
+                        r = (r as u16 + (((31 - r as u16) * row_evy) >> 4)).min(31) as u8;
+                        g = (g as u16 + (((31 - g as u16) * row_evy) >> 4)).min(31) as u8;
+                        b = (b as u16 + (((31 - b as u16) * row_evy) >> 4)).min(31) as u8;
                     }
                     3 => {
-                        r = r.saturating_sub((((r as u16) * evy) >> 4) as u8);
-                        g = g.saturating_sub((((g as u16) * evy) >> 4) as u8);
-                        b = b.saturating_sub((((b as u16) * evy) >> 4) as u8);
+                        r = r.saturating_sub((((r as u16) * row_evy) >> 4) as u8);
+                        g = g.saturating_sub((((g as u16) * row_evy) >> 4) as u8);
+                        b = b.saturating_sub((((b as u16) * row_evy) >> 4) as u8);
                     }
                     _ => {}
                 }

@@ -280,13 +280,14 @@ impl GpuState {
     }
 
     fn render(&mut self) {
-        ppu::render_frame_with_ram(
+        ppu::render_frame_with_scanlines(
             ffi::io(),
             ffi::palette(),
             ffi::vram(),
             ffi::oam(),
             ffi::ewram(),
             ffi::iwram(),
+            ffi::scanline_states(),
             &mut self.rgba_buf,
         );
         self.queue.write_texture(

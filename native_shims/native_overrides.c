@@ -819,6 +819,7 @@ void UpdateDisplayWindowRegisters(u8 full_update) {
         volatile u16 *dma = (volatile u16 *)GBA_PTR(0x040000B0u);
         dma[5] &= 0xC5FFu;
         dma[5] &= 0x7FFFu;
+        native_dma_exec(0);
     }
 
     if (mode == 0) {
@@ -866,6 +867,7 @@ void UpdateDisplayWindowRegisters(u8 full_update) {
         dma[0] = (u32)page * 0x500u + 0x02000008u;
         dma[1] = 0x04000040u;
         dma[2] = 0xA6600002u;
+        native_dma_exec(0);
     }
     u32 *src = (u32 *)GBA_PTR(0x02000000u + (u32)page * 0x500u);
     *(volatile u32 *)GBA_PTR(0x04000040u) = src[0];
@@ -1282,10 +1284,15 @@ extern void RunItemShop(void) asm("func_080B68F8");
 extern void RunEquipmentShop(void) asm("func_080B7390");
 extern void RunZoidsLab(void) asm("func_080BA588");
 extern void RunBattle(void) asm("func_080BBA04");
+extern uint32_t g_initial_mode_override;
 void RunGameStateMachine(void) {
     ResetEquipmentStatBufferDepth();
     *(u8 *)GBA_PTR(0x02030665u) = 0;
     *(u8 *)GBA_PTR(0x03000075u) = 1;
+    if (g_initial_mode_override != 0xFFFFFFFEu) {
+        *(volatile u32 *)GBA_PTR(0x02021690u) = g_initial_mode_override;
+        g_initial_mode_override = 0xFFFFFFFEu;
+    }
 
     u32 last_unhandled_mode = 0xFFFFFFFFu;
     for (;;) {

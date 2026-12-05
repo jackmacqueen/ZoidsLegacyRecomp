@@ -60,8 +60,22 @@ extern "C" {
 /* Internal hardware / runtime lifecycle */
 int native_hw_init(void);
 int native_load_rom(const char *rom_path);
+typedef struct {
+    uint8_t io[0x60];
+    uint16_t backdrop;
+    uint16_t pad;
+} NativeScanlineState;
+
 void native_dma_exec(int channel);
+void native_dma_exec_ptr(uintptr_t reg_base);
+void native_dma_on_vblank(void);
+void native_dma_on_hblank(void);
+void native_run_frame_scanlines(void);
+const NativeScanlineState *native_get_scanline_states(void);
+int native_has_scanline_states(void);
 void *native_lookup_rom_func(uint32_t rom_addr);
+uint32_t native_get_unresolved_callback_count(void);
+void native_reset_unresolved_callback_count(void);
 
 /* Task scheduler & VBlank bridge */
 void native_scheduler_init(void);

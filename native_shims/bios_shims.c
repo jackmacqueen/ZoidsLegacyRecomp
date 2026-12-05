@@ -1,7 +1,10 @@
+#define _GNU_SOURCE
 #include "gba_hardware.h"
 
+#include <execinfo.h>
 #include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <stdint.h>
 #include <string.h>
 
@@ -267,12 +270,94 @@ void func_080ECBBC(uintptr_t src, uintptr_t dst, u32 len) {
     }
 }
 
-static void *resolve_callback(uintptr_t addr_or_fn) {
+static uint32_t g_unresolved_callback_count = 0;
+static uint32_t g_logged_missing_callbacks[128];
+static size_t g_logged_missing_count = 0;
+
+uint32_t native_get_unresolved_callback_count(void) {
+    return g_unresolved_callback_count;
+}
+
+void native_reset_unresolved_callback_count(void) {
+    g_unresolved_callback_count = 0;
+    g_logged_missing_count = 0;
+}
+
+static const char *gba_addr_region_name(u32 addr) {
+    if (addr >= GBA_EWRAM_BASE && addr < GBA_EWRAM_BASE + GBA_EWRAM_SIZE) return "EWRAM";
+    if (addr >= GBA_IWRAM_BASE && addr < GBA_IWRAM_BASE + GBA_IWRAM_SIZE) return "IWRAM";
+    if (addr >= GBA_ROM_BASE && addr < GBA_ROM_BASE + GBA_ROM_MAP_SIZE) return "ROM";
+    return "OTHER";
+}
+
+static void report_unresolved_callback(u32 addr32, void *caller_ret) {
+    g_unresolved_callback_count++;
+    u32 norm = addr32 & ~1u;
+    int seen = 0;
+    for (size_t i = 0; i < g_logged_missing_count; i++) {
+        if (g_logged_missing_callbacks[i] == norm) {
+            seen = 1;
+            break;
+        }
+    }
+    if (!seen) {
+        if (g_logged_missing_count < sizeof(g_logged_missing_callbacks) / sizeof(g_logged_missing_callbacks[0])) {
+            g_logged_missing_callbacks[g_logged_missing_count++] = norm;
+        }
+        char **syms = caller_ret ? backtrace_symbols(&caller_ret, 1) : NULL;
+        fprintf(stderr,
+                "[bios_shims] WARNING: unresolved %s callback 0x%08X in CallFunctionR* (caller=%s)\n",
+                gba_addr_region_name(addr32), addr32, (syms && syms[0]) ? syms[0] : "?");
+        free(syms);
+    }
+    const char *strict = getenv("ZOIDS_STRICT_CALLBACKS");
+    if (strict && strict[0] != '\0' && strcmp(strict, "0") != 0) {
+        fflush(stderr);
+        abort();
+    }
+}
+
+/* IWRAM HBlank callback thunks copied from ROM (0x08000638 / 0x080006A8 / 0x080007A4) */
+static s32 native_hblank_perspective_cb(void) {
+    if (*(const volatile u8 *)GBA_PTR(0x0300342Du) == 0) {
+        return 0;
+    }
+    u16 vcount = *(const volatile u16 *)GBA_PTR(REG_VCOUNT_ADDR);
+    u32 next_line = (vcount >= 159u) ? 0u : (u32)(vcount + 1u);
+    u32 base = *(const volatile u32 *)GBA_PTR(0x03003428u);
+    u8 bank = *(const volatile u8 *)GBA_PTR(0x0300342Cu) & 1u;
+    if (base >= GBA_EWRAM_BASE && base < GBA_EWRAM_BASE + GBA_EWRAM_SIZE) {
+        const volatile u32 *src = (const volatile u32 *)GBA_PTR(base + (u32)bank * 0xA00u + next_line * 0x10u);
+        volatile u32 *dst = (volatile u32 *)GBA_PTR(0x04000020u);
+        dst[0] = src[0];
+        dst[1] = src[1];
+        dst[2] = src[2];
+        dst[3] = src[3];
+    }
+    return 0;
+}
+
+static s32 native_hblank_window_cb(void) {
+    u16 vcount = *(const volatile u16 *)GBA_PTR(REG_VCOUNT_ADDR);
+    u32 next_line = (vcount >= 159u) ? 0u : (u32)(vcount + 1u);
+    u8 page = *(const volatile u8 *)GBA_PTR(0x03005F12u) & 1u;
+    const volatile u32 *src = (const volatile u32 *)GBA_PTR(GBA_EWRAM_BASE + (u32)page * 0x500u + next_line * 8u);
+    volatile u32 *dst = (volatile u32 *)GBA_PTR(0x04000040u);
+    dst[0] = src[0];
+    dst[1] = src[1];
+    return 0;
+}
+
+static s32 native_hblank_battle_window_cb(void) {
+    return 0;
+}
+
+static void *resolve_callback(uintptr_t addr_or_fn, void *caller_ret) {
     if (addr_or_fn == 0 || addr_or_fn == (uintptr_t)-1 || addr_or_fn == 0xFFFFFFFFu) {
         return NULL;
     }
-    /* If the value is already a 64-bit native code pointer (>= 0x10000000), call it directly. */
-    if (addr_or_fn >= 0x10000000u) {
+    /* If the value is already a 64-bit native code pointer (> 4 GB), call it directly. */
+    if ((uint64_t)addr_or_fn > 0xFFFFFFFFULL) {
         return (void *)addr_or_fn;
     }
     u32 addr32 = (u32)addr_or_fn;
@@ -287,12 +372,26 @@ static void *resolve_callback(uintptr_t addr_or_fn) {
     if ((addr32 & ~1u) == 0x03006A10u) {
         return (void *)native_sram_verify;
     }
-    return native_lookup_rom_func(addr32);
+    /* IWRAM HBlank callbacks copied from ROM */
+    if ((addr32 & ~1u) == 0x03003430u) {
+        return (void *)native_hblank_perspective_cb;
+    }
+    if ((addr32 & ~1u) == 0x03005F14u) {
+        return (void *)native_hblank_window_cb;
+    }
+    if ((addr32 & ~1u) == 0x0300605Cu) {
+        return (void *)native_hblank_battle_window_cb;
+    }
+    void *target = native_lookup_rom_func(addr32);
+    if (!target) {
+        report_unresolved_callback(addr32, caller_ret);
+    }
+    return target;
 }
 
 s32 CallFunctionR0(uintptr_t fn_addr) asm("func_080ECD5C");
 s32 CallFunctionR0(uintptr_t fn_addr) {
-    void *target = resolve_callback(fn_addr);
+    void *target = resolve_callback(fn_addr, __builtin_return_address(0));
     if (!target) {
         return 0;
     }
@@ -302,7 +401,7 @@ s32 CallFunctionR0(uintptr_t fn_addr) {
 
 s32 CallFunctionR1(uintptr_t arg0, uintptr_t fn_addr) asm("func_080ECD60");
 s32 CallFunctionR1(uintptr_t arg0, uintptr_t fn_addr) {
-    void *target = resolve_callback(fn_addr);
+    void *target = resolve_callback(fn_addr, __builtin_return_address(0));
     if (!target) {
         return 0;
     }
@@ -312,7 +411,7 @@ s32 CallFunctionR1(uintptr_t arg0, uintptr_t fn_addr) {
 
 s32 CallFunctionR2(uintptr_t arg0, uintptr_t arg1, uintptr_t fn_addr) asm("func_080ECD64");
 s32 CallFunctionR2(uintptr_t arg0, uintptr_t arg1, uintptr_t fn_addr) {
-    void *target = resolve_callback(fn_addr);
+    void *target = resolve_callback(fn_addr, __builtin_return_address(0));
     if (!target) {
         return 0;
     }
@@ -322,7 +421,7 @@ s32 CallFunctionR2(uintptr_t arg0, uintptr_t arg1, uintptr_t fn_addr) {
 
 s32 CallFunctionR3(uintptr_t arg0, uintptr_t arg1, uintptr_t arg2, uintptr_t fn_addr) asm("func_080ECD68");
 s32 CallFunctionR3(uintptr_t arg0, uintptr_t arg1, uintptr_t arg2, uintptr_t fn_addr) {
-    void *target = resolve_callback(fn_addr);
+    void *target = resolve_callback(fn_addr, __builtin_return_address(0));
     if (!target) {
         return 0;
     }

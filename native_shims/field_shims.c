@@ -11,7 +11,10 @@ typedef int8_t s8;
 typedef int16_t s16;
 typedef int32_t s32;
 
+extern s32 CallFunctionR0(uintptr_t fn_addr) asm("func_080ECD5C");
 extern s32 CallFunctionR2(uintptr_t, uintptr_t, uintptr_t) asm("func_080ECD64");
+extern u32 CreateFieldActor(u8 model_id, u8 actor_id, s32 x, s32 y, u8 dir, s32 behavior, u16 flags, s32 param) asm("func_080A9D78");
+extern u16 GetPackedFieldMapCellCollision(u8 model_id, s32 cell_x, s32 cell_y) asm("func_080AB224");
 extern s32 GetWindow(s32) asm("func_0809716C");
 extern void *native_lookup_rom_func(uint32_t rom_addr);
 extern u32 DivideUnsigned32(u32, u32) asm("func_080ECF00");
@@ -731,7 +734,8 @@ void StreamFieldBackgroundTilemaps(void) {
     s16 *origins = (s16 *)GBA_PTR(0x0203249Cu); /* 2 x (x, y) s16 pairs */
 
     for (u8 layer = 0; layer <= 1; layer++) {
-        if (tilemaps[layer] != 0u) {
+        u32 tm = tilemaps[layer];
+        if ((tm >= 0x02000000u && tm < 0x02040000u) || (tm >= 0x08000000u && tm < 0x08800000u)) {
             u32 screen_base;
             s32 cam_x_tile;
             if (*map_id != 0 || layer == 0) {
@@ -761,7 +765,8 @@ void StreamFieldBackgroundTilemaps(void) {
     }
 
     for (u8 layer = 0; layer <= 1; layer++) {
-        if (tilemaps[layer] != 0u) {
+        u32 tm = tilemaps[layer];
+        if ((tm >= 0x02000000u && tm < 0x02040000u) || (tm >= 0x08000000u && tm < 0x08800000u)) {
             u32 screen_base;
             s32 cam_y_tile;
             if (*map_id != 0 || layer == 0) {
@@ -977,17 +982,181 @@ void RemoveFieldActor(u8 actor_id) {
     }
 }
 
-/* Temporary Step 1 stubs for Battle/Formation/RandomEncounter until Step 2 */
 u32 SelectFieldRandomEncounterTable(void) asm("func_0809E6E0");
-u32 SelectFieldRandomEncounterTable(void) { return 0u; }
+u32 SelectFieldRandomEncounterTable(void) {
+    u16 cur_map = *(volatile u16 *)GBA_PTR(0x0202ECF4u);
+    const u8 *tbl = (const u8 *)GBA_PTR(0x087C3884u); /* gFieldMapDefinitions - 0xBB0 */
+    u32 idx = 0;
+    while (*(const u16 *)(tbl + idx * 6u) != 0u) {
+        if (*(const u16 *)(tbl + idx * 6u) == cur_map) {
+            break;
+        }
+        idx = (u8)(idx + 1u);
+    }
+    *(volatile u8 *)GBA_PTR(0x020324B7u) = (u8)idx;
+    *(volatile u32 *)GBA_PTR(0x020324A8u) = 0u;
+    return idx;
+}
 
 s32 TrySelectFieldRandomEncounter(void) asm("func_0809E72C");
-s32 TrySelectFieldRandomEncounter(void) { return 0; }
+s32 TrySelectFieldRandomEncounter(void) {
+    u32 actor_addr = *(volatile u32 *)GBA_PTR(0x02032990u);
+    if (actor_addr == 0u) return 0;
+    const u8 *actor = (const u8 *)GBA_PTR(actor_addr);
+    u8 model_id = actor[4];
+    if ((u8)(model_id - 0x69u) > 2u) return 0;
+    s32 vx = *(const s32 *)(actor + 0x10u);
+    s32 vy = *(const s32 *)(actor + 0x14u);
+    if (vx == 0 && vy == 0) return 0;
+
+    u32 move_cnt = *(volatile u32 *)GBA_PTR(0x020324A8u);
+    u32 prev_cnt = *(volatile u32 *)GBA_PTR(0x020324ACu);
+    if ((move_cnt & ~0xFu) == (prev_cnt & ~0xFu)) return 0;
+    if (actor[0x3Cu] & 0x40u) return 0; /* safe cell */
+
+    u16 cur_map = *(volatile u16 *)GBA_PTR(0x0202ECF4u);
+    u32 threshold;
+    u32 group;
+    if (cur_map == 0u) {
+        s32 wx = *(const s32 *)(actor + 8u);
+        s32 wy = *(const s32 *)(actor + 0x0Cu);
+        u32 cx = (u32)(((wx < 0) ? (wx + 0xFFF) : wx) >> 12) & 0xFFu;
+        u32 cy = (u32)(((wy < 0) ? (wy + 0xFFF) : wy) >> 12) & 0xFFu;
+        u16 map_w = *(volatile u16 *)GBA_PTR(0x020324A4u);
+        u32 tile_off = (((cy * map_w) >> 1) + cx) << 1;
+        u16 tile = *(const u16 *)GBA_PTR(0x08478FA0u + tile_off);
+        threshold = *(const u16 *)GBA_PTR(0x087C3864u + (u32)(tile >> 8) * 2u);
+        group = tile & 0xFFu;
+    } else {
+        u8 tidx = *(volatile u8 *)GBA_PTR(0x020324B7u);
+        const u8 *def = (const u8 *)GBA_PTR(0x087C3884u + (u32)tidx * 6u);
+        threshold = *(const u16 *)(def + 2u);
+        group = *(const u16 *)(def + 4u);
+    }
+    if (group == 0u) return 0;
+
+    u32 shift = (move_cnt << 12) >> 16;
+    u32 divisor = (shift > 7u) ? 1u : (u32)(0x100u >> shift);
+    u32 rng_fn = *(volatile u32 *)GBA_PTR(0x03000010u);
+    if (rng_fn == 0u) return 0;
+    u32 roll = ((u32)CallFunctionR0(rng_fn) * 1000u) >> 15;
+    u16 adj_thresh = (u16)DivideUnsigned32(threshold, divisor);
+    if ((s32)roll >= (s32)adj_thresh) return 0;
+
+    u8 *battle_setup = (u8 *)GBA_PTR(0x0203055Cu); /* gBattleSetup */
+    battle_setup[3] = (u8)group;
+    u8 candidates[20];
+    u8 cand_count = 0;
+    const u8 *group_base = (const u8 *)GBA_PTR(0x087B9454u + group * 2000u);
+    for (u8 f = 0; f < 20u; f++) {
+        const u8 *row = group_base + (u32)f * 100u;
+        for (u8 m = 0; m < 6u; m++) {
+            if (row[(u32)m * 16u] != 0u) {
+                candidates[cand_count++] = f;
+                break;
+            }
+        }
+    }
+    if (cand_count == 0u) return 0;
+    battle_setup[4] = candidates[((u32)CallFunctionR0(rng_fn) * cand_count) >> 15];
+    return 1;
+}
 
 /* RunPlayerTeamFormationMenu (func_080B35D4) is implemented in pause_menu_shims.c */
 
 void UpdateFieldTransportBoardingAndLanding(void) asm("func_0809E22C");
-void UpdateFieldTransportBoardingAndLanding(void) {}
+void UpdateFieldTransportBoardingAndLanding(void) {
+    u8 *transport = (u8 *)GBA_PTR(0x0202ECF4u);
+    if (transport[0x154u] == 0u) return; /* gFieldTransportState.active */
+    u32 actor_addr = *(volatile u32 *)GBA_PTR(0x02032990u);
+    if (actor_addr == 0u) return;
+    u8 *actor = (u8 *)GBA_PTR(actor_addr);
+    u8 model_id = actor[4];
+
+    if (model_id == 0x6Cu) { /* riding transport */
+        if ((*(volatile u16 *)GBA_PTR(0x0300000Eu) & 1u) == 0u) return;
+        *(u32 *)actor |= 2u;
+        s32 wx = *(s32 *)(actor + 8u);
+        s32 wy = *(s32 *)(actor + 0x0Cu);
+        s32 rem_x = wx - (((wx < 0 ? wx + 0xFFF : wx) >> 12) << 12);
+        s32 rem_y = wy - (((wy < 0 ? wy + 0xFFF : wy) >> 12) << 12);
+        s8 dx_min = (rem_x <= 0x7FF) ? -1 : 0;
+        s8 dx_max = (rem_x > 0x800) ? 1 : 0;
+        s8 dy_min = (rem_y <= 0x7FF) ? -1 : 0;
+        s8 dy_max = (rem_y > 0x800) ? 1 : 0;
+        s32 cx = (wx < 0 ? wx + 0xFFF : wx) >> 12;
+        s32 cy = (wy < 0 ? wy + 0xFFF : wy) >> 12;
+        u8 blocked = 0;
+        for (s8 dx = dx_min; dx <= dx_max && !blocked; dx++) {
+            for (s8 dy = dy_min; dy <= dy_max && !blocked; dy++) {
+                if (GetPackedFieldMapCellCollision(0x69, cx + dx, cy + dy) != 0u) {
+                    blocked = 1;
+                }
+            }
+        }
+        if (blocked) {
+            *(volatile s8 *)GBA_PTR(0x020324BAu) = 1;
+            RunMenuScript(0x080177EDu);
+            RunMenuScript(0x08017896u);
+            *(volatile s8 *)GBA_PTR(0x020324BAu) = 0;
+            RunMenuScript(0x080177FAu);
+            RequestWindowRefresh();
+            *(u32 *)actor &= ~2u;
+            return;
+        }
+        /* Land transport and dismount to on-foot actor 0 */
+        *(s32 *)(transport + 0x158u) = wx;
+        *(s32 *)(transport + 0x15Cu) = wy;
+        u8 old_slot = FindFieldActorSlot(0xD);
+        if (old_slot != 0xFFu) {
+            u8 *old_a = (u8 *)GBA_PTR(0x020325A0u + (u32)old_slot * 0x48u);
+            *(u16 *)(old_a + 6u) = 2u; /* FIELD_ACTOR_STATIONARY */
+        }
+        transport[0x156u] = 0x69u;
+        u32 foot_actor = CreateFieldActor(0x69u, 0u, wx, wy, actor[0x1Au], 0, 1, 0);
+        *(volatile u32 *)GBA_PTR(0x02032990u) = foot_actor;
+        *(volatile u8 *)GBA_PTR(0x0203259Eu) = 1u;
+        *(volatile u32 *)GBA_PTR(0x020324A8u) = 0u;
+        u32 spr = *(u32 *)(GBA_PTR(foot_actor) + 0x20u);
+        if (spr != 0u) {
+            while (*(s16 *)GBA_PTR(spr + 0x0Au) > -16) {
+                *(s16 *)GBA_PTR(spr + 0x0Au) -= 1;
+                YieldTaskForUpdates(1);
+            }
+        }
+        *(u32 *)GBA_PTR(foot_actor) &= ~2u;
+        return;
+    }
+
+    if (model_id == 1u) return;
+    s32 px = *(s32 *)(transport + 0x158u);
+    s32 py = *(s32 *)(transport + 0x15Cu);
+    s32 wx = *(s32 *)(actor + 8u);
+    s32 wy = *(s32 *)(actor + 0x0Cu);
+    if ((u32)((px - wx) + 0xFFF) <= 0x1FFEu && (py - wy) > -0x1000 && (py - wy) <= 0xFFF) {
+        if (*(volatile u8 *)GBA_PTR(0x0203259Eu) == 0u) {
+            RemoveFieldActor(0);
+            transport[0x156u] = 0x6Cu;
+            u8 tslot = FindFieldActorSlot(0xD);
+            if (tslot != 0xFFu) {
+                u32 t_addr = 0x020325A0u + (u32)tslot * 0x48u;
+                u8 *ta = (u8 *)GBA_PTR(t_addr);
+                *(volatile u32 *)GBA_PTR(0x02032990u) = t_addr;
+                *(u16 *)(ta + 6u) = 0u;
+                u32 spr = *(u32 *)(ta + 0x20u);
+                if (spr != 0u) {
+                    while (*(s16 *)GBA_PTR(spr + 0x0Au) > -16) {
+                        *(s16 *)GBA_PTR(spr + 0x0Au) -= 1;
+                        YieldTaskForUpdates(1);
+                    }
+                }
+                *(u32 *)ta &= ~2u;
+            }
+        }
+    } else {
+        *(volatile u8 *)GBA_PTR(0x0203259Eu) = 0u;
+    }
+}
 
 s32 DoesPlayerTeamMeetBattleRule(s32 rule_id) asm("func_080E60B0");
 s32 DoesPlayerTeamMeetBattleRule(s32 rule_id) { (void)rule_id; return 1; }

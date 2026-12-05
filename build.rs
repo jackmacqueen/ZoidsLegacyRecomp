@@ -8,18 +8,48 @@ use std::path::{Path, PathBuf};
 /// or 64-bit pointer-in-struct/array layout hazards are overridden in `native_shims/`.
 const DECOMP_M1_SOURCES: &[&str] = &[
     // Battle
+    "battle/append_battle_action_selection.c",
+    "battle/append_random_battle_action.c",
+    "battle/apply_battle_derived_stat_effects.c",
+    "battle/apply_battle_passive_equipment_effects.c",
+    "battle/apply_battle_recovery_effect.c",
+    "battle/apply_battle_stat_effects.c",
+    "battle/build_battle_target_preview.c",
+    "battle/choose_random_battle_action.c",
     "battle/clear_battle_rules.c",
+    "battle/clear_battle_unit_effects.c",
     "battle/deck_commands/append_deck_command_catalog_rows.c",
     "battle/deck_commands/append_selected_deck_command_rows.c",
     "battle/deck_commands/edit_player_deck_commands.c",
     "battle/deck_commands/show_deck_command_description.c",
     "battle/enable_battle_rule.c",
     "battle/find_battle_effect.c",
+    "battle/get_battle_escape_chance.c",
+    "battle/has_battle_action_candidates.c",
+    "battle/initialize_enemy_battle_units_from_encounter.c",
     "battle/is_battle_camera_transition_complete.c",
+    "battle/is_battle_unit_active.c",
+    "battle/keep_battle_non_attack_candidates.c",
     "battle/popups/reset_battle_unit_popup_slots.c",
+    "battle/recalculate_battle_unit_stats.c",
+    "battle/remove_battle_action_candidate.c",
+    "battle/remove_battle_attack_effects.c",
     "battle/remove_battle_effect.c",
+    "battle/reset_all_battle_effects.c",
+    "battle/reset_battle_action_selection.c",
     "battle/run_battle_camera_task.c",
+    "battle/swap_battle_action_outcome_sides.c",
+    "battle/swap_battle_effect_mask_sides.c",
+    "battle/test_battle_rule_flag.c",
+    "battle/turn_order/build_battle_turn_order.c",
+    "battle/turn_order/insert_battle_unit_turn_order_entries.c",
+    "battle/turn_order/set_battle_turn_order_entry.c",
+    "battle/hide_battle_unit_sprites.c",
     "battle/update_battle_camera_transition.c",
+    "battle/update_battle_round_effects.c",
+    "battle/update_battle_unit_turn_effects.c",
+    "battle/update_left_battle_gauge_sprite.c",
+    "battle/update_right_battle_gauge_sprite.c",
     // Engine
     "engine/append_string.c",
     "engine/build_rotation_matrix_xyz.c",
@@ -80,11 +110,13 @@ const DECOMP_M1_SOURCES: &[&str] = &[
     "events/commands/event_end.c",
     "events/commands/event_enter_battle.c",
     "events/commands/event_enter_field.c",
+    "events/commands/event_enter_battle_scene.c",
     "events/commands/event_fade_screen_from_black.c",
     "events/commands/event_fade_screen_from_white.c",
     "events/commands/event_fade_screen_to_black.c",
     "events/commands/event_fade_screen_to_white.c",
     "events/commands/event_flash_screen_white.c",
+    "events/commands/event_focus_battle_camera_on_unit.c",
     "events/commands/event_focus_field_camera_on_actor.c",
     "events/commands/event_if_flag_clear.c",
     "events/commands/event_if_flag_set.c",
@@ -100,6 +132,15 @@ const DECOMP_M1_SOURCES: &[&str] = &[
     "events/commands/event_move_field_camera_in_direction.c",
     "events/commands/event_move_sprite.c",
     "events/commands/event_open_equipment_shop.c",
+    "events/commands/event_remove_battle_unit.c",
+    "events/commands/event_set_battle_camera_side.c",
+    "events/commands/event_set_battle_intro_camera.c",
+    "events/commands/event_set_battle_scene_terrain.c",
+    "events/commands/event_set_battle_side_models_from_encounter.c",
+    "events/commands/event_set_battle_side_models_from_player_team.c",
+    "events/commands/event_set_battle_unit_model.c",
+    "events/commands/event_set_battle_unit_model_from_player_pilot.c",
+    "events/commands/event_start_battle.c",
     "events/commands/event_open_item_shop.c",
     "events/commands/event_open_pause_menu.c",
     "events/commands/event_open_team_setup_if_empty.c",
@@ -516,31 +557,71 @@ fn extract_set_directives(src: &str, extra_syms: &mut BTreeMap<String, String>) 
     out
 }
 
-/// Rewrite synchronous DMA3 control register writes so `native_dma_exec(3)` runs.
-fn rewrite_dma3_writes(src: &str) -> String {
-    let mut out = String::with_capacity(src.len() + 128);
+/// Rewrite synchronous/armed DMA0..3 control register writes so `native_dma_exec*` runs.
+fn is_dma_reg_ident(ident: &str) -> bool {
+    let lower = ident.to_ascii_lowercase();
+    lower.contains("dma")
+        || matches!(
+            ident,
+            "D_040000B0" | "D_040000BC" | "D_040000C8" | "D_040000D4"
+        )
+}
+
+fn rewrite_dma_writes(src: &str) -> String {
+    let mut out = String::with_capacity(src.len() + 256);
     for line in src.lines() {
         let trimmed = line.trim();
-        let mut replaced = false;
-        for var in ["dma[2] = ", "D_040000D4[2] = ", "gDma3Registers[2] = "] {
-            if trimmed.starts_with(var) && trimmed.ends_with(';') {
-                let rhs = &trimmed[var.len()..trimmed.len() - 1];
-                let lhs = &var[..var.len() - 3];
-                let indent_len = line.len() - line.trim_start().len();
-                let indent = &line[..indent_len];
-                out.push_str(indent);
-                out.push_str(lhs);
-                out.push_str(" = (");
-                out.push_str(rhs);
-                out.push_str("); native_dma_exec(3);\n");
-                replaced = true;
-                break;
+        let mut injected: Option<String> = None;
+
+        if trimmed.ends_with(';') && !trimmed.starts_with("//") && !trimmed.starts_with('*') {
+            // Pattern 1: `<ident>[2] = ...;` or `<ident>[5] = ...;` (or `&=`, `|=`)
+            for idx_str in ["[2]", "[5]"] {
+                if let Some(pos) = trimmed.find(idx_str) {
+                    let ident = trimmed[..pos].trim();
+                    let is_valid_ident = !ident.is_empty()
+                        && ident
+                            .bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || b == b'_');
+                    if is_valid_ident && is_dma_reg_ident(ident) {
+                        let after = trimmed[pos + idx_str.len()..].trim_start();
+                        if after.starts_with('=')
+                            || after.starts_with("&=")
+                            || after.starts_with("|=")
+                        {
+                            injected = Some(format!(
+                                " native_dma_exec_ptr((uintptr_t)({ident}));"
+                            ));
+                            break;
+                        }
+                    }
+                }
+            }
+
+            // Pattern 2: direct `*(...)0x040000XX = ...;` to DMA0..3 CNT/CNT_H
+            if injected.is_none() && trimmed.starts_with('*') && trimmed.contains('=') {
+                let lhs = trimmed.split('=').next().unwrap_or("");
+                let ch = if lhs.contains("0x040000B8") || lhs.contains("0x040000BA") {
+                    Some(0)
+                } else if lhs.contains("0x040000C4") || lhs.contains("0x040000C6") {
+                    Some(1)
+                } else if lhs.contains("0x040000D0") || lhs.contains("0x040000D2") {
+                    Some(2)
+                } else if lhs.contains("0x040000DC") || lhs.contains("0x040000DE") {
+                    Some(3)
+                } else {
+                    None
+                };
+                if let Some(ch) = ch {
+                    injected = Some(format!(" native_dma_exec({ch});"));
+                }
             }
         }
-        if !replaced {
-            out.push_str(line);
-            out.push('\n');
+
+        out.push_str(line);
+        if let Some(call) = injected {
+            out.push_str(&call);
         }
+        out.push('\n');
     }
     out
 }
@@ -554,7 +635,7 @@ fn preprocess_decomp_file(
         .unwrap_or_else(|e| panic!("failed to read {}: {e}", src_path.display()));
     let s1 = strip_register_asm(&raw);
     let s2 = extract_set_directives(&s1, extra_syms);
-    let mut s3 = rewrite_dma3_writes(&s2);
+    let mut s3 = rewrite_dma_writes(&s2);
 
     // Fix 64-bit pointer-in-32bit-EWRAM-slot hazards for Name Entry & Options
     if src_path.ends_with("run_player_name_entry.c")
@@ -622,6 +703,10 @@ fn preprocess_decomp_file(
                 "        zero_r4 = 0;\n        ConfigureDisplayWindows(1, 0x20D0, 0x2858, 0, 0, 0, 47, 63);",
             )
             .replace("            asm volatile(\"\" : : : \"r0\");\n", "");
+    } else if src_path.ends_with("build_battle_action_candidates.c") {
+        s3 = s3
+            .replace("asm volatile(\"\" : \"=r\"(reserve_r4), \"=r\"(reserve_r5) : : \"r7\");", "")
+            .replace("asm volatile(\"\" : : : \"r9\", \"sl\");", "");
     } else if src_path.ends_with("append_deck_command_catalog_rows.c") {
         s3 = s3
             .replace(
@@ -634,6 +719,14 @@ fn preprocess_decomp_file(
             );
     } else if src_path.ends_with("update_player_field_actor_control.c") {
         s3 = s3
+            .replace(
+                "void SetSpriteAnimation(s32) asm(\"func_08094564\");",
+                "void SetSpriteAnimation(s32, s32) asm(\"func_08094564\");",
+            )
+            .replace(
+                "SetSpriteAnimation(sprite_address);",
+                "SetSpriteAnimation(sprite_address, 2);",
+            )
             .replace(
                 "void RequestFieldActorPositionSwap(struct FieldActor *) asm(\"func_080AAE60\");",
                 "void RequestFieldActorPositionSwap(struct FieldActor *, struct FieldActor *) asm(\"func_080AAE60\");",
@@ -658,15 +751,15 @@ fn preprocess_decomp_file(
         s3 = s3
             .replace(
                 "extern u8 *gFieldMapCells asm(\"D_02032E94\");",
-                "extern u32 gFieldMapCells_u32 asm(\"D_02032E94\");\n#define gFieldMapCells ((u8 *)(uintptr_t)gFieldMapCells_u32)",
+                "extern u32 gGameMode_u32 asm(\"D_02021690\");\nextern u32 gFieldMapCells_u32 asm(\"D_02032E94\");\n#define gFieldMapCells ((u8 *)(uintptr_t)gFieldMapCells_u32)",
             )
             .replace(
                 "    if (gCurrentMapId == FIELD_MAP_PACKED_CELLS) {",
-                "    if (!gFieldMapCells) { actor->map_cell_value = 0; return; }\n    if (gCurrentMapId == FIELD_MAP_PACKED_CELLS) {",
+                "    if (gGameMode_u32 != 3u || !((gFieldMapCells_u32 >= 0x02000000u && gFieldMapCells_u32 < 0x02040000u) || (gFieldMapCells_u32 >= 0x08000000u && gFieldMapCells_u32 < 0x08800000u))) { actor->map_cell_value = 0; return; }\n    if (gCurrentMapId == FIELD_MAP_PACKED_CELLS) {",
             )
             .replace(
                 "    if (gCurrentMapId != FIELD_MAP_ACTOR_MODEL_TERRAIN) {",
-                "    if (!gFieldMapCells) return 0;\n    if (gCurrentMapId != FIELD_MAP_ACTOR_MODEL_TERRAIN) {",
+                "    if (!((gFieldMapCells_u32 >= 0x02000000u && gFieldMapCells_u32 < 0x02040000u) || (gFieldMapCells_u32 >= 0x08000000u && gFieldMapCells_u32 < 0x08800000u))) return 0;\n    if (gCurrentMapId != FIELD_MAP_ACTOR_MODEL_TERRAIN) {",
             );
     } else if src_path.ends_with("update_field_actor_sprite_positions.c") {
         s3 = s3
@@ -736,6 +829,33 @@ fn preprocess_decomp_file(
             );
     } else if src_path.ends_with("run_player_status_menu.c") {
         s3 = s3.replace("static inline static ", "static inline ");
+    } else if src_path.ends_with("update_left_battle_gauge_sprite.c") {
+        s3 = s3
+            .replace("struct BattleGaugeSpriteView *unit_sprite;", "u32 unit_sprite;")
+            .replace(
+                "struct BattleGaugeSpriteView *unit_sprite = gauge_sprite->unit_sprite;",
+                "struct BattleGaugeSpriteView *unit_sprite = (struct BattleGaugeSpriteView *)(uintptr_t)gauge_sprite->unit_sprite;",
+            );
+    } else if src_path.ends_with("update_right_battle_gauge_sprite.c") {
+        s3 = s3
+            .replace(
+                "u8 pad[0x20];\n    struct LinkedUnitSpriteView *unit_sprite;",
+                "u8 pad[0x20];\n    u32 unit_sprite;",
+            )
+            .replace(
+                "unit_sprite = gauge_sprite->unit_sprite;",
+                "unit_sprite = (struct LinkedUnitSpriteView *)(uintptr_t)gauge_sprite->unit_sprite;",
+            );
+    } else if src_path.ends_with("initialize_field_bg3_scanline_event.c") {
+        s3 = s3
+            .replace(
+                "extern void InsertScanlineEvent(void) asm(\"func_80925A4\");",
+                "extern void InsertScanlineEvent(uintptr_t) asm(\"func_80925A4\");",
+            )
+            .replace(
+                "InsertScanlineEvent();",
+                "InsertScanlineEvent((uintptr_t)scanline_event);",
+            );
     } else if src_path.ends_with("edit_player_deck_commands.c") {
         s3 = s3.replace(
             "asm volatile(\"add %0, %1, %0\"\n                         : \"+r\"(catalog_order) : \"r\"(catalog_index));",
@@ -759,6 +879,49 @@ fn preprocess_decomp_file(
                 "appearance_sprites_for_wait->structure->flags",
                 "((struct WorldMapStructureSpriteOffsetView *)(uintptr_t)appearance_sprites_for_wait->structure)->flags",
             );
+    } else if src_path.ends_with("append_string.c") {
+        s3 = s3
+            .replace(
+                "M2C_UNK CopyString(u8 *) asm(\"func_80ED128\");",
+                "M2C_UNK CopyString(u8 *, u8 *) asm(\"func_80ED128\");",
+            )
+            .replace(
+                "u8 *AppendString(u8 *destination) asm(\"func_08099F5C\");",
+                "u8 *AppendString(u8 *destination, u8 *source) asm(\"func_08099F5C\");",
+            )
+            .replace(
+                "u8 *AppendString(u8 *destination) {",
+                "u8 *AppendString(u8 *destination, u8 *source) {",
+            )
+            .replace(
+                "CopyString(terminator);",
+                "CopyString(terminator, source);",
+            );
+    } else if src_path.ends_with("event_remove_world_map_structure.c") {
+        s3 = s3
+            .replace(
+                "extern void *gWorldMapStructureSprite asm(\"D_020314A0\");",
+                "extern u32 gWorldMapStructureSprite_u32 asm(\"D_020314A0\");",
+            )
+            .replace(
+                "if (gWorldMapStructureSprite != 0) {\n        DestroySprite(gWorldMapStructureSprite);\n        gWorldMapStructureSprite = 0;",
+                "if (gWorldMapStructureSprite_u32 != 0) {\n        DestroySprite((void *)(uintptr_t)gWorldMapStructureSprite_u32);\n        gWorldMapStructureSprite_u32 = 0;",
+            );
+    } else if src_path.ends_with("draw_player_zoid_team_details.c") {
+        s3 = s3
+            .replace(
+                "*(void **)gTeamDetailSizeSprite =",
+                "*(u32 *)gTeamDetailSizeSprite = (u32)(uintptr_t)",
+            )
+            .replace(
+                "*(void **)gTeamDetailSizeSprite",
+                "((void *)(uintptr_t)*(u32 *)gTeamDetailSizeSprite)",
+            );
+    } else if src_path.ends_with("refresh_scrolling_text_window.c") {
+        s3 = s3.replace(
+            "text_cursor = *(u8 **)gScrollingTextSource;",
+            "text_cursor = (u8 *)(uintptr_t)*(u32 *)gScrollingTextSource;",
+        );
     }
 
     if src_path.to_string_lossy().contains("/events/commands/") {
@@ -784,7 +947,7 @@ fn preprocess_decomp_file(
     }
 
     let mut final_src = String::with_capacity(s3.len() + 64);
-    final_src.push_str("#include <stdint.h>\nvoid native_dma_exec(int channel);\n");
+    final_src.push_str("#include <stdint.h>\nvoid native_dma_exec(int channel);\nvoid native_dma_exec_ptr(uintptr_t reg_base);\n");
     final_src.push_str(&s3);
 
     fs::create_dir_all(dst_path.parent().unwrap()).unwrap();

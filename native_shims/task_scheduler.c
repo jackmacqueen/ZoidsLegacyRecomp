@@ -276,6 +276,8 @@ void WaitForFrameUpdates(u8 requested_frames) {
     for (u8 i = 0; i < frames; i++) {
         *update_request = (i + 1 < frames) ? 2 : 1;
         HandleVBlank();
+        native_dma_on_vblank();
+        native_run_frame_scanlines();
         *update_request = 0;
         native_vblank_yield();
     }

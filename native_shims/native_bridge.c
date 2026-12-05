@@ -12,6 +12,7 @@
 #include <unistd.h>
 
 extern void InitializeGame(void) asm("func_080920EC");
+extern int32_t CallFunctionR0(uintptr_t fn_addr) asm("func_080ECD5C");
 extern void RunIdleTask(void) asm("func_08092D80");
 extern void RunTaskSlot1(void) asm("func_08092C9C");
 extern void RunTaskSlot2(void) asm("func_08092CA8");
@@ -107,9 +108,12 @@ static void segv_handler(int sig, siginfo_t *info, void *uctx) {
     unsigned long rip = (unsigned long)uc->uc_mcontext.gregs[REG_RIP];
     unsigned long rsp = (unsigned long)uc->uc_mcontext.gregs[REG_RSP];
     unsigned long fault = (unsigned long)info->si_addr;
+    unsigned long ret_addr = (rsp >= NATIVE_STACK_BASE && rsp < NATIVE_STACK_BASE + NATIVE_STACK_SIZE)
+                                 ? *(unsigned long *)rsp
+                                 : 0;
     fprintf(stderr,
-            "\n[FATAL] sig=%d mode=%u fault_addr=0x%lx rip=0x%lx rsp=0x%lx frame=%llu\n",
-            sig, native_get_game_mode(), fault, rip, rsp, (unsigned long long)g_frame_count);
+            "\n[FATAL] sig=%d mode=%u fault_addr=0x%lx rip=0x%lx rsp=0x%lx ret=0x%lx frame=%llu\n",
+            sig, native_get_game_mode(), fault, rip, rsp, ret_addr, (unsigned long long)g_frame_count);
     fflush(stderr);
     void *bt[32];
     int n = backtrace(bt, 32);
@@ -246,15 +250,20 @@ int native_load_rom(const char *rom_path) {
     return 1;
 }
 
-void native_dma_exec(int channel) {
+typedef struct {
+    uint32_t sad_cur;
+    uint32_t dad_cur;
+    uint8_t enabled;
+} NativeDmaState;
+
+static NativeDmaState g_dma_state[4];
+
+static void run_dma_transfer(int channel) {
     if (channel < 0 || channel > 3) return;
     volatile uint32_t *dma = (volatile uint32_t *)GBA_PTR(REG_DMA0_ADDR + (uint32_t)channel * 12u);
-    uint32_t sad = dma[0];
-    uint32_t dad = dma[1];
     uint32_t cnt = dma[2];
-
-    /* Bit 31 is DMA Enable */
     if ((cnt & 0x80000000u) == 0) {
+        g_dma_state[channel].enabled = 0;
         return;
     }
 
@@ -271,9 +280,13 @@ void native_dma_exec(int channel) {
     int32_t src_step = (src_ctrl == 0) ? (int32_t)unit : (src_ctrl == 1 ? -(int32_t)unit : 0);
     int32_t dst_step = (dst_ctrl == 0 || dst_ctrl == 3) ? (int32_t)unit : (dst_ctrl == 1 ? -(int32_t)unit : 0);
 
-    /* Guard against unmapped low addresses (< 0x01000000) */
-    if (sad < NATIVE_STACK_BASE || dad < GBA_EWRAM_BASE) {
+    uint32_t sad = g_dma_state[channel].sad_cur;
+    uint32_t dad = g_dma_state[channel].dad_cur;
+
+    /* Guard against unmapped low addresses (< 0x01000000) or out-of-range destinations */
+    if (sad < NATIVE_STACK_BASE || sad >= 0x10000000u || dad < GBA_EWRAM_BASE || dad >= 0x10000000u) {
         dma[2] = cnt & ~0x80000000u;
+        g_dma_state[channel].enabled = 0;
         return;
     }
 
@@ -285,6 +298,8 @@ void native_dma_exec(int channel) {
             s = (uint32_t)((int32_t)s + src_step);
             d = (uint32_t)((int32_t)d + dst_step);
         }
+        g_dma_state[channel].sad_cur = s;
+        g_dma_state[channel].dad_cur = d;
     } else {
         uint32_t s = sad & ~1u;
         uint32_t d = dad & ~1u;
@@ -293,13 +308,166 @@ void native_dma_exec(int channel) {
             s = (uint32_t)((int32_t)s + src_step);
             d = (uint32_t)((int32_t)d + dst_step);
         }
+        g_dma_state[channel].sad_cur = s;
+        g_dma_state[channel].dad_cur = d;
     }
 
-    /* Clear enable bit unless repeat is set for HBlank/VBlank DMA */
-    uint32_t timing = (cnt >> 28) & 3;
-    if (timing == 0 || ((cnt >> 25) & 1) == 0) {
-        dma[2] = cnt & ~0x80000000u;
+    /* Reload DAD after transfer when dst_ctrl == 3 (increment + reload) */
+    if (dst_ctrl == 3) {
+        g_dma_state[channel].dad_cur = dma[1];
     }
+
+    /* Clear enable bit unless repeat is set for HBlank/VBlank/Special DMA */
+    uint32_t timing = (cnt >> 28) & 3;
+    int repeat = (cnt >> 25) & 1;
+    if (timing == 0 || !repeat) {
+        dma[2] = cnt & ~0x80000000u;
+        g_dma_state[channel].enabled = 0;
+    }
+}
+
+void native_dma_exec(int channel) {
+    if (channel < 0 || channel > 3) return;
+    volatile uint32_t *dma = (volatile uint32_t *)GBA_PTR(REG_DMA0_ADDR + (uint32_t)channel * 12u);
+    uint32_t cnt = dma[2];
+
+    /* Bit 31 is DMA Enable */
+    if ((cnt & 0x80000000u) == 0) {
+        g_dma_state[channel].enabled = 0;
+        return;
+    }
+
+    /* Latch internal SAD/DAD on enable */
+    g_dma_state[channel].sad_cur = dma[0];
+    g_dma_state[channel].dad_cur = dma[1];
+    g_dma_state[channel].enabled = 1;
+
+    uint32_t timing = (cnt >> 28) & 3;
+    if (timing == 0) {
+        run_dma_transfer(channel);
+    }
+}
+
+void native_dma_exec_ptr(uintptr_t reg_base) {
+    if (reg_base < REG_DMA0_ADDR || reg_base >= REG_DMA3_ADDR + 12u) {
+        return;
+    }
+    int channel = (int)((reg_base - REG_DMA0_ADDR) / 12u);
+    native_dma_exec(channel);
+}
+
+void native_dma_on_vblank(void) {
+    for (int ch = 0; ch < 4; ch++) {
+        if (!g_dma_state[ch].enabled) continue;
+        volatile uint32_t *dma = (volatile uint32_t *)GBA_PTR(REG_DMA0_ADDR + (uint32_t)ch * 12u);
+        uint32_t cnt = dma[2];
+        if ((cnt & 0x80000000u) != 0 && ((cnt >> 28) & 3) == 1) {
+            run_dma_transfer(ch);
+        }
+    }
+}
+
+void native_dma_on_hblank(void) {
+    for (int ch = 0; ch < 4; ch++) {
+        if (!g_dma_state[ch].enabled) continue;
+        volatile uint32_t *dma = (volatile uint32_t *)GBA_PTR(REG_DMA0_ADDR + (uint32_t)ch * 12u);
+        uint32_t cnt = dma[2];
+        if ((cnt & 0x80000000u) != 0 && ((cnt >> 28) & 3) == 2) {
+            run_dma_transfer(ch);
+        }
+    }
+}
+
+static NativeScanlineState g_scanline_states[160];
+static int g_scanline_states_valid = 0;
+
+void native_run_frame_scanlines(void) {
+    volatile uint16_t *dispstat = (volatile uint16_t *)GBA_PTR(REG_DISPSTAT_ADDR);
+    volatile uint16_t *vcount = (volatile uint16_t *)GBA_PTR(REG_VCOUNT_ADDR);
+    volatile uint16_t *ie = (volatile uint16_t *)GBA_PTR(REG_IE_ADDR);
+    volatile uint16_t *if_reg = (volatile uint16_t *)GBA_PTR(REG_IF_ADDR);
+    volatile uint16_t *ime = (volatile uint16_t *)GBA_PTR(REG_IME_ADDR);
+    volatile uint16_t *palette = (volatile uint16_t *)GBA_PTR(GBA_PALETTE_BASE);
+    uint8_t *io_base = (uint8_t *)GBA_PTR(GBA_IO_BASE);
+
+    uint8_t saved_io[0x60];
+    memcpy(saved_io, io_base, sizeof(saved_io));
+    uint16_t saved_backdrop = palette[0];
+
+    for (uint16_t y = 0; y < 160u; y++) {
+        *vcount = y;
+        *dispstat &= (uint16_t)~0x0003u; /* clear VBlank & HBlank during active draw */
+
+        memcpy(g_scanline_states[y].io, io_base, sizeof(g_scanline_states[y].io));
+        g_scanline_states[y].backdrop = palette[0];
+
+        /* Enter HBlank for scanline y */
+        *dispstat |= 0x0002u;
+
+        /* 1. VCount match (Scanline Events at 0x03000884) */
+        uint16_t ds = *dispstat;
+        if ((ds & 0x0020u) != 0 && y == (uint16_t)(ds >> 8)) {
+            *dispstat = ds | 0x0004u;
+            if (*ime != 0 && (*ie & 0x0004u) != 0) {
+                *if_reg |= 0x0004u;
+                uint32_t ev_addr = *(volatile uint32_t *)GBA_PTR(0x03000884u);
+                while (ev_addr != 0xFFFFFFFFu && ev_addr >= GBA_EWRAM_BASE && ev_addr < 0x03008000u) {
+                    uint8_t ev_line = *(const volatile uint8_t *)GBA_PTR(ev_addr);
+                    if (ev_line != (uint8_t)y) {
+                        break;
+                    }
+                    uint32_t cb = *(const volatile uint32_t *)GBA_PTR(ev_addr + 4u);
+                    if (cb != 0 && cb != 0xFFFFFFFFu) {
+                        CallFunctionR0((uintptr_t)cb);
+                    }
+                    uint32_t next_ev = *(const volatile uint32_t *)GBA_PTR(ev_addr + 8u);
+                    *(volatile uint32_t *)GBA_PTR(0x03000884u) = next_ev;
+                    if (next_ev != 0xFFFFFFFFu && next_ev >= GBA_EWRAM_BASE && next_ev < 0x03008000u) {
+                        uint8_t next_line = *(const volatile uint8_t *)GBA_PTR(next_ev);
+                        *dispstat = (*dispstat & 0x00FFu) | ((uint16_t)next_line << 8);
+                    }
+                    ev_addr = next_ev;
+                }
+                *if_reg &= (uint16_t)~0x0004u;
+            }
+        } else {
+            *dispstat &= (uint16_t)~0x0004u;
+        }
+
+        /* 2. HBlank callbacks (3 slots at 0x03000000..0x0300000C) */
+        if ((*dispstat & 0x0010u) != 0 && *ime != 0 && (*ie & 0x0002u) != 0) {
+            *if_reg |= 0x0002u;
+            const volatile uint32_t *slots = (const volatile uint32_t *)GBA_PTR(0x03000000u);
+            for (int s = 0; s < 3; s++) {
+                uint32_t cb = slots[s];
+                if (cb != 0 && cb != 0xFFFFFFFFu && (cb & ~1u) != 0x08092554u) {
+                    CallFunctionR0((uintptr_t)cb);
+                }
+            }
+            *if_reg &= (uint16_t)~0x0002u;
+        }
+
+        /* 3. HBlank DMA (timing == 2) */
+        native_dma_on_hblank();
+
+        *dispstat &= (uint16_t)~0x0002u;
+    }
+
+    /* Restore pre-scanline IO/backdrop so mid-frame HBlank mutations don't leak into next VBlank */
+    memcpy(io_base, saved_io, sizeof(saved_io));
+    palette[0] = saved_backdrop;
+
+    *vcount = 160u;
+    *dispstat = (*dispstat & (uint16_t)~0x0006u) | 0x0001u;
+    g_scanline_states_valid = 1;
+}
+
+const NativeScanlineState *native_get_scanline_states(void) {
+    return g_scanline_states;
+}
+
+int native_has_scanline_states(void) {
+    return g_scanline_states_valid;
 }
 
 static void game_fiber_entry(void) {
@@ -310,13 +478,18 @@ static void game_fiber_entry(void) {
     }
 }
 
-int game_init(const char *rom_path) {
+uint32_t g_initial_mode_override = 0xFFFFFFFEu;
+
+int game_init_at_mode(const char *rom_path, uint32_t initial_mode) {
     if (native_hw_init() != 0) {
         return -1;
     }
     native_load_rom(rom_path);
     native_load_sram();
+    memset(g_dma_state, 0, sizeof(g_dma_state));
+    g_scanline_states_valid = 0;
     g_frame_count = 0;
+    g_initial_mode_override = initial_mode;
 
     if (getcontext(&g_game_ctx) != 0) {
         perror("[native_bridge] getcontext");
@@ -333,6 +506,10 @@ int game_init(const char *rom_path) {
         return -1;
     }
     return 0;
+}
+
+int game_init(const char *rom_path) {
+    return game_init_at_mode(rom_path, 0xFFFFFFFEu);
 }
 
 void game_tick(void) {

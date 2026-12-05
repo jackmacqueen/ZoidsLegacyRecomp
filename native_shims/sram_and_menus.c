@@ -35,6 +35,7 @@ void DestroySprite_addr(uintptr_t sprite) asm("func_08094554");
 void DestroySprite_addr(uintptr_t sprite) {
     DestroySprite(sprite);
 }
+extern void DisableDisplayWindows(void) asm("func_0809534C");
 extern void ConfigureDisplayWindows(s32, s32, s32, s32, s32, s32, s32, s32) asm("func_0809538C");
 extern void StartScreenTransition(s32, s32) asm("func_08096308");
 extern s32 IsScreenTransitionComplete(void) asm("func_0809669C");
@@ -1142,6 +1143,7 @@ void RunTitleMenu(void) {
     while ((IsScreenTransitionComplete() << 24) == 0) {
         YieldTaskForUpdates(1);
     }
+    DisableDisplayWindows();
     StopTask(7);
 }
 
