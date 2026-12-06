@@ -4195,5 +4195,566 @@ mod tests {
             assert_eq!(run_abilities(p, false), 1);
             assert_eq!(kinds(p), vec![50, 51, 52, 53, 54, 7, 56, 57, 58, 59]);
         }
+
+        // ============================ battle animations ============================
+
+        const ANIM_STATE: u32 = 0x0203_3FD0;
+        const ANIM_HEADERS: u32 = 0x087D_2338;
+        const ANIM_GRAPHICS_TABLE: u32 = 0x087A_C9F8;
+        const ANIM_TILE_CURSOR: u32 = 0x0203_486C;
+        const ANIM_PALETTE_CURSOR: u32 = 0x0203_4870;
+        const ANIM_RESOURCE_IDS: u32 = 0x0203_4874;
+        const ANIM_TILE_OFFSETS: u32 = 0x0203_4894;
+        const ANIM_PALETTE_BANKS: u32 = 0x0203_48B4;
+        const ANIM_SOUND_SLOTS: u32 = 0x0203_48D4;
+        const ANIM_SCRATCH: u32 = 0x0203_0800;
+
+        unsafe extern "C" {
+            #[link_name = "func_080D0B60"]
+            fn start_battle_animation(entry: u32, side: i32, zoid: i32, item: u16, slot: i32, variant: i32);
+            #[link_name = "func_080D2340"]
+            fn load_battle_animation_resources(header: i32);
+            #[link_name = "func_080D1E58"]
+            fn update_scanline_window();
+            #[link_name = "func_080D1CD4"]
+            fn start_scanline_window();
+            #[link_name = "func_080D1D44"]
+            fn start_scanline_window_closing();
+            #[link_name = "func_080D1D5C"]
+            fn stop_scanline_window();
+            #[link_name = "func_080D1C38"]
+            fn reset_scanline_window();
+            #[link_name = "func_080D1E38"]
+            fn scanline_window_phase() -> i32;
+            #[link_name = "func_080D04A0"]
+            fn start_zoid_equipment_animation(zoid: u8, slot: u8);
+            #[link_name = "func_080D0480"]
+            fn reset_zoid_equipment_animation();
+        }
+
+        fn anim_header(id: u32) -> u32 { ANIM_HEADERS + id * 28 }
+        fn anim_resources(id: u32) -> Vec<i16> {
+            (0..8).map(|i| rd16(anim_header(id) + 2 + i * 2) as i16).take_while(|&r| r != -1).collect()
+        }
+        fn anim_sounds(id: u32) -> Vec<u16> {
+            (0..8).map(|i| rd16(anim_header(id) + 0x12 + i * 2) as i16).take_while(|&r| r != -1).map(|r| r as u16).collect()
+        }
+        /// First animation header whose resource list has `n` or more entries.
+        fn header_with_resources(n: usize) -> u32 {
+            (0..150).find(|&h| anim_resources(h).len() >= n).expect("a header with enough resources")
+        }
+
+        #[test]
+        fn loading_animation_resources_records_where_each_graphic_landed() {
+            let Some(_guard) = setup() else { return };
+            let h = header_with_resources(2);
+            let ids = anim_resources(h);
+            for i in 0..8 {
+                wr32(ANIM_RESOURCE_IDS + i * 4, 0x7777);
+                wr32(ANIM_TILE_OFFSETS + i * 4, 0x7777);
+                wr32(ANIM_PALETTE_BANKS + i * 4, 0x7777);
+                wr16(ANIM_SOUND_SLOTS + i * 2, 0x7777);
+            }
+            wr32(ANIM_TILE_CURSOR, 0x100);
+            wr32(ANIM_PALETTE_CURSOR, 3);
+            unsafe { load_battle_animation_resources(h as i32) };
+            let mut tile = 0x100u32;
+            let mut palette = 3u32;
+            for (i, &id) in ids.iter().enumerate() {
+                let i = i as u32;
+                assert_eq!(rd32(ANIM_RESOURCE_IDS + i * 4), id as u32, "resource id {i}");
+                assert_eq!(rd32(ANIM_TILE_OFFSETS + i * 4), tile, "tile offset {i}");
+                assert_eq!(rd32(ANIM_PALETTE_BANKS + i * 4), palette, "palette bank {i}");
+                let data = rd32(ANIM_GRAPHICS_TABLE + id as u32 * 8);
+                let size = rd8(data + 1) as u32 | (rd8(data + 2) as u32) << 8 | (rd8(data + 3) as u32) << 16;
+                tile += size >> 5;
+                palette += 1;
+            }
+            assert_eq!(rd32(ANIM_TILE_CURSOR), tile, "tile cursor advances by the compressed size / 32");
+            assert_eq!(rd32(ANIM_PALETTE_CURSOR), palette);
+            let n = ids.len() as u32;
+            assert_eq!(rd32(ANIM_RESOURCE_IDS + n * 4), 0x7777, "nothing past the list end is written");
+            assert_eq!(rd32(ANIM_TILE_OFFSETS + n * 4), 0x7777);
+            let sounds = anim_sounds(h);
+            for (i, &s) in sounds.iter().enumerate() {
+                assert_eq!(rd16(ANIM_SOUND_SLOTS + i as u32 * 2), s, "sound {i}");
+            }
+            assert_eq!(rd16(ANIM_SOUND_SLOTS + sounds.len() as u32 * 2), 0x7777);
+        }
+
+        #[test]
+        fn headers_without_resources_load_nothing() {
+            let Some(_guard) = setup() else { return };
+            let Some(h) = (0..150).find(|&h| anim_resources(h).is_empty()) else { return };
+            wr32(ANIM_TILE_CURSOR, 0x100);
+            wr32(ANIM_PALETTE_CURSOR, 3);
+            wr32(ANIM_RESOURCE_IDS, 0x7777);
+            unsafe { load_battle_animation_resources(h as i32) };
+            assert_eq!(rd32(ANIM_TILE_CURSOR), 0x100);
+            assert_eq!(rd32(ANIM_PALETTE_CURSOR), 3);
+            assert_eq!(rd32(ANIM_RESOURCE_IDS), 0x7777);
+        }
+
+        /// A synthetic animation table entry whose script is a single word (the resource header id).
+        fn write_anim_entry(header_word: i16, control: u8, x: i16, y: u16) -> u32 {
+            let entry = ANIM_SCRATCH;
+            let script = ANIM_SCRATCH + 0x40;
+            wr32(entry, script);
+            wr8(entry + 4, control);
+            wr16(entry + 6, x as u16);
+            wr16(entry + 8, y);
+            wr16(script, header_word as u16);
+            wr16(script + 2, 0x1234);
+            entry
+        }
+        fn dirty_anim_state() {
+            for i in 0..0x60 { wr8(ANIM_STATE + i, 0xEE); }
+            wr32(0x0203_4050, 0xEEEE);
+        }
+
+        #[test]
+        fn starting_an_animation_fills_in_its_state_from_the_table_entry() {
+            let Some(_guard) = setup() else { return };
+            let h = (0..150).find(|&h| !anim_resources(h).is_empty()
+                && rd16(anim_header(h + 1)) != rd16(anim_header(h)) && rd16(anim_header(h + 1)) != 0).expect("header pair");
+            let entry = write_anim_entry(h as i16, 0x2D, 40, 0x55);
+            dirty_anim_state();
+            unsafe { start_battle_animation(entry, 1, 0x22, 5, 0, 0) };
+            assert_eq!(rd8(ANIM_STATE), 1, "status");
+            assert_eq!(rd8(ANIM_STATE + 1), 1, "side");
+            assert_eq!(rd8(ANIM_STATE + 2), 0x22, "zoid");
+            assert_eq!(rd8(ANIM_STATE + 3), 0, "equipment slot");
+            assert_eq!(rd8(ANIM_STATE + 4), 1, "variant = argument 0 + control&3");
+            assert_eq!(rd8(ANIM_STATE + 5), 0x2C, "anchor = control & 0x3C");
+            assert_eq!(rd16(ANIM_STATE + 6) as i16, 40, "x offset");
+            assert_eq!(rd16(ANIM_STATE + 8), 0x55, "y offset");
+            assert_eq!(rd8(ANIM_STATE + 0xE), 0, "spawn count");
+            assert_eq!(rd16(ANIM_STATE + 0x1A), 0, "loop count");
+            assert_eq!(rd16(ANIM_STATE + 0x1C), 0, "delay");
+            assert_eq!(rd32(0x0203_4050), 0);
+            assert_eq!(rd32(ANIM_STATE + 0x10), ANIM_SCRATCH + 0x40 + 2, "cursor skips the header word");
+            assert_eq!(rd32(ANIM_STATE + 0x14), ANIM_SCRATCH + 0x40 + 2, "loop start");
+            assert_eq!(rd16(ANIM_STATE + 0x18), rd16(anim_header(h + 1)), "callback kind of header + variant");
+            for g in 0..16 { assert_eq!(rd32(ANIM_STATE + 0x20 + g * 4), 0, "group {g}"); }
+            assert_eq!(rd16(0x0300_004E), 0x740);
+            assert_eq!(rd16(0x0300_0050), 0x810);
+        }
+
+        #[test]
+        fn the_animation_variant_is_clamped_to_two() {
+            let Some(_guard) = setup() else { return };
+            let h = header_with_resources(1);
+            for (arg, control, expected) in [(0, 0, 0), (1, 0, 1), (2, 0, 2), (0, 3, 2), (2, 3, 2), (1, 1, 2), (1, 2, 2), (255, 0, 2), (253, 3, 0)] {
+                let entry = write_anim_entry(h as i16, control, 0, 0);
+                dirty_anim_state();
+                unsafe { start_battle_animation(entry, 0, 0, 0, 0, arg) };
+                assert_eq!(rd8(ANIM_STATE + 4), expected, "argument {arg} with control {control}");
+            }
+        }
+
+        #[test]
+        fn equipment_slot_two_shifts_the_x_offset_by_the_items_adjustment() {
+            let Some(_guard) = setup() else { return };
+            let h = header_with_resources(1);
+            let adjust = |item: u32| rd16(0x087A_C90C + item * 2) as i16;
+            for item in [0u16, 7, 100] {
+                let entry = write_anim_entry(h as i16, 0, 50, 0);
+                dirty_anim_state();
+                unsafe { start_battle_animation(entry, 0, 0, item, 2, 0) };
+                assert_eq!(rd16(ANIM_STATE + 6) as i16, 50 - adjust(item as u32), "item {item}");
+            }
+            let entry = write_anim_entry(h as i16, 0, 50, 0);
+            dirty_anim_state();
+            unsafe { start_battle_animation(entry, 0, 0, 101, 2, 0) };
+            assert_eq!(rd16(ANIM_STATE + 6) as i16, 50, "items above 100 are not adjusted");
+            for slot in [0, 1, 3] {
+                dirty_anim_state();
+                unsafe { start_battle_animation(entry, 0, 0, 7, slot, 0) };
+                assert_eq!(rd16(ANIM_STATE + 6) as i16, 50, "equipment slot {slot} is not adjusted");
+            }
+            let entry = write_anim_entry(h as i16, 0, -30, 0);
+            dirty_anim_state();
+            unsafe { start_battle_animation(entry, 0, 0, 100, 2, 0) };
+            assert_eq!(rd16(ANIM_STATE + 6) as i16, -30 - adjust(100), "negative offsets are signed");
+        }
+
+        #[test]
+        fn headers_of_kind_0x59_remember_a_resource_on_the_active_unit() {
+            let Some(_guard) = setup() else { return };
+            let h = header_with_resources(1);
+            let kind_addr = anim_header(h);
+            let saved = rd16(kind_addr);
+            wr16(kind_addr, 0x59);
+            wr8(BATTLE_STATE + 0x27A4, 1);
+            wr8(BATTLE_STATE + 0x27A5, 3);
+            wr16(unit_addr(1, 3) + 0x264, 0xBEEF);
+            wr16(unit_addr(3, 1) + 0x264, 0xBEEF);
+            wr16(unit_addr(0, 0) + 0x264, 0xBEEF);
+            let entry = write_anim_entry(h as i16, 0, 0, 0);
+            dirty_anim_state();
+            unsafe { start_battle_animation(entry, 0, 0, 0, 0, 0) };
+            let first = anim_resources(h)[0];
+            wr16(kind_addr, saved);
+            assert_eq!(rd16(unit_addr(1, 3) + 0x264), (first + 1) as u16);
+            assert_eq!(rd16(unit_addr(0, 0) + 0x264), 0xBEEF, "only the active unit is changed");
+            // an ordinary header leaves it alone
+            assert_ne!(saved, 0x59);
+            wr16(unit_addr(1, 3) + 0x264, 0xBEEF);
+            unsafe { start_battle_animation(entry, 0, 0, 0, 0, 0) };
+            assert_eq!(rd16(unit_addr(1, 3) + 0x264), 0xBEEF);
+        }
+
+        // ---- scanline window ----
+        const WINDOW_REQUEST: u32 = 0x0203_4862;
+        const WINDOW_MODE: u32 = 0x0203_4863;
+        const WINDOW_BAND: u32 = 0x0203_4864;
+        const WINDOW_LINE: u32 = 0x0203_4866;
+        const WINDOW_BUFFER: u32 = 0x0203_4868;
+        const WINDOW_MASKS: u32 = 0x0203_EE70;
+        const CAMERA_SCROLL: u32 = 0x0300_0054;
+
+        fn window_setup(mode: u8, band: i16, line: i16, buffer: u8) {
+            wr8(WINDOW_MODE, mode);
+            wr16(WINDOW_BAND, band as u16);
+            wr16(WINDOW_LINE, line as u16);
+            wr8(WINDOW_BUFFER, buffer);
+            wr8(WINDOW_REQUEST, 0);
+            for i in 0..256 { wr8(WINDOW_MASKS + i, 0xEE); }
+            wr32(CAMERA_SCROLL + 16, 0x4000);
+            wr32(CAMERA_SCROLL + 8, 0x1111);
+        }
+        fn window_masks(buffer: u32) -> Vec<u8> { (0..128).map(|i| rd8(WINDOW_MASKS + buffer * 128 + i)).collect() }
+        fn band() -> i16 { rd16(WINDOW_BAND) as i16 }
+
+        #[test]
+        fn the_opening_window_closes_in_from_both_sides_on_alternate_lines() {
+            let Some(_guard) = setup() else { return };
+            window_setup(1, 10, 0, 0);
+            unsafe { update_scanline_window() };
+            assert_eq!(band(), 11);
+            let m = window_masks(1);
+            for y in 0..128i32 {
+                let expected = if y % 2 == 0 { y > 22 } else { y < 127 - 22 };
+                assert_eq!(m[y as usize], expected as u8, "line {y}");
+            }
+            assert_eq!(window_masks(0), vec![0xEE; 128], "the displayed buffer is untouched");
+            window_setup(1, 10, 0, 1);
+            unsafe { update_scanline_window() };
+            assert_eq!(window_masks(1), vec![0xEE; 128], "the other buffer is used when the index is 1");
+            assert_eq!(window_masks(0)[100], 1);
+            window_setup(1, 63, 0, 0);
+            unsafe { update_scanline_window() };
+            assert_eq!(band(), 64, "phase 63 is still drawn");
+            assert_ne!(window_masks(1)[0], 0xEE);
+            assert_eq!(rd8(WINDOW_MODE), 1);
+        }
+
+        #[test]
+        fn a_fully_open_window_switches_to_the_active_state_without_drawing() {
+            let Some(_guard) = setup() else { return };
+            window_setup(1, 64, 77, 0);
+            unsafe { update_scanline_window() };
+            assert_eq!(rd8(WINDOW_MODE), 2);
+            assert_eq!(band(), -16);
+            assert_eq!(rd16(WINDOW_LINE), 0);
+            assert_eq!(window_masks(1), vec![0xEE; 128]);
+        }
+
+        #[test]
+        fn the_active_window_shows_a_moving_band_and_a_line() {
+            let Some(_guard) = setup() else { return };
+            window_setup(2, 5, 7, 0);
+            unsafe { update_scanline_window() };
+            assert_eq!((band(), rd16(WINDOW_LINE)), (6, 8));
+            let m = window_masks(1);
+            for y in 0..128 { assert_eq!(m[y], (y == 4) as u8, "buffer 0 only shows the line: {y}"); }
+            window_setup(2, 5, 7, 1);
+            unsafe { update_scanline_window() };
+            let m = window_masks(0);
+            for y in 0..128i32 {
+                let expected = (6..=22).contains(&y) || y == 4;
+                assert_eq!(m[y as usize], expected as u8, "buffer 1 also shows the band: {y}");
+            }
+            window_setup(2, 127, 255, 1);
+            unsafe { update_scanline_window() };
+            assert_eq!((band(), rd16(WINDOW_LINE)), (-16, 0), "both phases wrap");
+            window_setup(2, -3, 0, 1);
+            unsafe { update_scanline_window() };
+            assert_eq!(band(), -2);
+            window_setup(2, 126, 254, 1);
+            unsafe { update_scanline_window() };
+            assert_eq!((band(), rd16(WINDOW_LINE)), (127, 255), "no wrap yet");
+        }
+
+        #[test]
+        fn the_closing_window_mirrors_the_opening_one_and_then_requests_a_stop() {
+            let Some(_guard) = setup() else { return };
+            window_setup(3, 10, 0, 0);
+            unsafe { update_scanline_window() };
+            assert_eq!(band(), 9);
+            let m = window_masks(1);
+            for y in 0..128i32 {
+                let expected = if y % 2 == 1 { y > 18 } else { y < 127 - 18 };
+                assert_eq!(m[y as usize], expected as u8, "line {y}");
+            }
+            window_setup(3, 1, 0, 0);
+            unsafe { update_scanline_window() };
+            assert_eq!(band(), 0);
+            assert_eq!(rd8(WINDOW_REQUEST), 0);
+            unsafe { update_scanline_window() };
+            assert_eq!(rd8(WINDOW_REQUEST), 2, "once the band is gone the display is asked to stop");
+            assert_eq!(rd8(WINDOW_MODE), 3);
+            window_setup(3, -1, 0, 0);
+            unsafe { update_scanline_window() };
+            assert_eq!(rd8(WINDOW_REQUEST), 2);
+            assert_eq!(band(), -1);
+        }
+
+        #[test]
+        fn a_running_window_follows_the_cameras_scroll_and_a_stopped_one_does_not() {
+            let Some(_guard) = setup() else { return };
+            for mode in [1u8, 2, 3] {
+                window_setup(mode, 5, 0, 0);
+                unsafe { update_scanline_window() };
+                assert_eq!(rd32(CAMERA_SCROLL + 8), 0x5000, "mode {mode}");
+            }
+            window_setup(0, 5, 0, 0);
+            unsafe { update_scanline_window() };
+            assert_eq!(rd32(CAMERA_SCROLL + 8), 0x1111);
+            assert_eq!(window_masks(1), vec![0xEE; 128]);
+            window_setup(9, 5, 0, 0);
+            unsafe { update_scanline_window() };
+            assert_eq!(window_masks(1), vec![0xEE; 128], "unknown modes draw nothing");
+            assert_eq!(rd32(CAMERA_SCROLL + 8), 0x5000, "but any non-zero mode still follows the camera");
+        }
+
+        #[test]
+        fn starting_the_window_sets_up_the_display_and_draws_the_first_frame() {
+            let Some(_guard) = setup() else { return };
+            window_setup(0, 99, 99, 0);
+            wr8(0x0300_0074, 0x01);
+            wr16(0x0300_004C, 0x0001);
+            wr32(CAMERA_SCROLL + 12, 0x7777);
+            unsafe { start_scanline_window() };
+            assert_eq!(rd8(WINDOW_MODE), 2);
+            assert_eq!((band(), rd16(WINDOW_LINE)), (-15, 1), "starts at -16 / 0 and draws one frame");
+            assert_eq!(rd8(WINDOW_REQUEST), 1);
+            assert_eq!(rd8(0x0300_0074), 0x05);
+            assert_eq!(rd16(0x0300_004C), 0x0201);
+            assert_eq!(rd32(CAMERA_SCROLL + 12), 0);
+            assert_eq!(rd32(CAMERA_SCROLL + 8), 0x5000);
+            assert_eq!(&window_masks(1)[..3], &[1, 0, 0], "the first frame was drawn: only the line at L/2 = 0");
+        }
+
+        #[test]
+        fn closing_the_window_starts_at_phase_sixty_four() {
+            let Some(_guard) = setup() else { return };
+            window_setup(2, 5, 0, 0);
+            unsafe { start_scanline_window_closing() };
+            assert_eq!((rd8(WINDOW_MODE), band()), (3, 64));
+        }
+
+        #[test]
+        fn the_window_phase_is_off_steady_or_changing() {
+            let Some(_guard) = setup() else { return };
+            for (mode, phase) in [(0u8, 2), (1, 0), (2, 1), (3, 0)] {
+                wr8(WINDOW_MODE, mode);
+                assert_eq!(unsafe { scanline_window_phase() }, phase, "mode {mode}");
+            }
+        }
+
+        #[test]
+        fn resetting_the_window_turns_it_off() {
+            let Some(_guard) = setup() else { return };
+            window_setup(2, 5, 0, 1);
+            wr8(WINDOW_REQUEST, 1);
+            unsafe { reset_scanline_window() };
+            assert_eq!((rd8(WINDOW_MODE), rd8(WINDOW_REQUEST), rd8(WINDOW_BUFFER)), (0, 0, 0));
+        }
+
+        #[test]
+        fn stopping_the_window_clears_its_effect_flags_on_the_sprites_it_touched() {
+            let Some(_guard) = setup() else { return };
+            window_setup(2, 5, 0, 0);
+            wr8(0x0300_0074, 0xFF);
+            wr16(0x0300_004C, 0xFFFF);
+            let objects = ANIM_SCRATCH + 0x100;
+            let group = ANIM_SCRATCH + 0x200;
+            for i in 0..3 {
+                wr32(objects + i * 4, ANIM_SCRATCH + 0x300 + i * 0x10);
+                wr32(ANIM_SCRATCH + 0x300 + i * 0x10, 0xFFFF_FFFF);
+            }
+            wr32(0x0203_3F40, ANIM_SCRATCH + 0x300);
+            wr32(0x0203_3F44, 0);
+            wr32(0x0203_3F48, ANIM_SCRATCH + 0x320);
+            wr32(ANIM_SCRATCH + 0x300, 0xFFFF_FFFF);
+            wr32(ANIM_SCRATCH + 0x320, 0xFFFF_FFFF);
+            wr32(0x0203_3F3C, group);
+            for i in 0..16 {
+                let child = ANIM_SCRATCH + 0x400 + i * 0x10;
+                wr32(group + 12 + i * 4, if i == 5 { 0 } else { child });
+                wr32(child, 0xFFFF_FFFF);
+            }
+            unsafe { stop_scanline_window() };
+            assert_eq!(rd8(WINDOW_MODE), 0);
+            assert_eq!(rd32(ANIM_SCRATCH + 0x300), 0xFFEF_FBFF);
+            assert_eq!(rd32(ANIM_SCRATCH + 0x320), 0xFFEF_FBFF);
+            for i in 0..16 {
+                let expected = if i == 5 { 0xFFFF_FFFF } else { 0xFFEF_FBFF };
+                assert_eq!(rd32(ANIM_SCRATCH + 0x400 + i * 0x10), expected, "child {i}");
+            }
+            assert_eq!(rd8(0x0300_0074), 0xFB, "the scanline-window status bit is cleared");
+            assert_eq!(rd16(0x0300_004C), (0xFFFF & 0x7DFF) | 0x400);
+            wr32(0x0203_3F3C, 0);
+            wr8(WINDOW_MODE, 2);
+            unsafe { stop_scanline_window() };
+            assert_eq!(rd8(WINDOW_MODE), 0, "no body group is fine");
+        }
+
+        // ---- zoid equipment animation ----
+        const EQUIP_ZOID: u32 = 0x0203_4055;
+        const EQUIP_SLOT: u32 = 0x0203_4056;
+        const EQUIP_STATE: u32 = 0x0203_4057;
+        const EQUIP_READY: u32 = 0x0203_4058;
+        const EQUIP_COMMAND: u32 = 0x0203_405A;
+        const EQUIP_ELAPSED: u32 = 0x0203_405C;
+        const EQUIP_BUFFER: u32 = 0x0203_4060;
+        const EQUIP_SCRIPTS: u32 = 0x087A_773C;
+        const BODY_GROUP_POINTER: u32 = 0x0203_3F3C;
+        const MOUNT_OBJECTS: u32 = 0x0203_3F40;
+
+        fn equip_state() -> (u8, u8) { (rd8(EQUIP_STATE), rd8(EQUIP_READY)) }
+        fn script_entry(zoid: u32, slot: u32) -> u32 { EQUIP_SCRIPTS + zoid * 40 + slot * 4 }
+        /// Replaces one script table entry and restores it on drop.
+        struct ScriptGuard { addr: u32, saved: u32 }
+        impl ScriptGuard {
+            fn patch(zoid: u32, slot: u32, value: u32) -> Self {
+                let addr = script_entry(zoid, slot);
+                let saved = rd32(addr);
+                wr32(addr, value);
+                ScriptGuard { addr, saved }
+            }
+        }
+        impl Drop for ScriptGuard { fn drop(&mut self) { wr32(self.addr, self.saved); } }
+        /// Any real compressed script in the table.
+        fn real_script() -> u32 {
+            (0..0x80u32).flat_map(|z| (0..10u32).map(move |s| (z, s)))
+                .map(|(z, s)| rd32(script_entry(z, s)))
+                .find(|&v| (0x0800_0000..0x0A00_0000).contains(&v)).expect("a script")
+        }
+        fn body_group() -> u32 {
+            let group = ANIM_SCRATCH + 0x600;
+            for off in 0..0xC0 { wr8(group + off, 0xEE); }
+            wr32(BODY_GROUP_POINTER, group);
+            group
+        }
+
+        #[test]
+        fn equipment_slots_zero_to_two_unpause_the_mount_animation() {
+            let Some(_guard) = setup() else { return };
+            for slot in 0..3u32 {
+                let object = ANIM_SCRATCH + 0x700;
+                wr32(object, 0xFFFF_FFFF);
+                for i in 0..3 { wr32(MOUNT_OBJECTS + i * 4, 0); }
+                wr32(MOUNT_OBJECTS + slot * 4, object);
+                wr8(EQUIP_READY, 9);
+                unsafe { start_zoid_equipment_animation(7, slot as u8) };
+                assert_eq!((rd8(EQUIP_ZOID), rd8(EQUIP_SLOT)), (7, slot as u8));
+                assert_eq!(rd32(object), 0xFFFF_FFF7, "only the paused bit is cleared (slot {slot})");
+                assert_eq!(equip_state(), (2, 0));
+            }
+            for i in 0..3 { wr32(MOUNT_OBJECTS + i * 4, 0); }
+            unsafe { start_zoid_equipment_animation(7, 1) };
+            assert_eq!(equip_state(), (0, 1), "no mount object means idle");
+            wr32(MOUNT_OBJECTS + 12, ANIM_SCRATCH + 0x700);
+            wr32(ANIM_SCRATCH + 0x700, 0xFFFF_FFFF);
+            unsafe { start_zoid_equipment_animation(7, 3) };
+            assert_eq!(equip_state(), (0, 1), "slot 3 is always idle");
+            assert_eq!(rd32(ANIM_SCRATCH + 0x700), 0xFFFF_FFFF);
+        }
+
+        #[test]
+        fn a_scripted_slot_decompresses_the_script_and_starts_it() {
+            let Some(_guard) = setup() else { return };
+            let script = real_script();
+            let _g = ScriptGuard::patch(10, 2, script);
+            for i in 0..16 { wr8(EQUIP_BUFFER + i, 0xEE); }
+            wr16(EQUIP_COMMAND, 9);
+            wr16(EQUIP_ELAPSED, 9);
+            unsafe { start_zoid_equipment_animation(10, 6) };
+            assert_eq!(equip_state(), (1, 0));
+            assert_eq!((rd16(EQUIP_COMMAND), rd16(EQUIP_ELAPSED)), (0, 0));
+            assert_ne!(rd8(EQUIP_BUFFER), 0xEE, "the script was decompressed into the buffer");
+            assert_eq!((rd8(EQUIP_ZOID), rd8(EQUIP_SLOT)), (10, 6));
+        }
+
+        #[test]
+        fn zoids_without_a_script_or_special_case_stay_idle() {
+            let Some(_guard) = setup() else { return };
+            let _g = ScriptGuard::patch(10, 2, 0);
+            let _g2 = ScriptGuard::patch(0x40, 3, 0);
+            let _g3 = ScriptGuard::patch(0x41, 1, 0);
+            let _g4 = ScriptGuard::patch(0x1A, 0, 0);
+            for (zoid, slot) in [(10u8, 6u8), (0x40, 7), (0x41, 5), (0x1A, 4)] {
+                wr8(EQUIP_STATE, 9);
+                unsafe { start_zoid_equipment_animation(zoid, slot) };
+                assert_eq!(equip_state(), (0, 1), "zoid {zoid} slot {slot}");
+            }
+        }
+
+        #[test]
+        fn a_few_zoids_start_their_body_animation_directly_when_they_have_no_script() {
+            let Some(_guard) = setup() else { return };
+            let phase = |g: u32| rd32(g + 0x8C);
+            let selector = |g: u32| rd32(g + 0x90);
+            // Zero Schneider, second slot
+            let _a = ScriptGuard::patch(0x1A, 1, 0);
+            let g = body_group();
+            unsafe { start_zoid_equipment_animation(0x1A, 5) };
+            assert_eq!((phase(g), equip_state()), (1, (2, 0)));
+            // Berserk Fury slots 0, 2
+            let _b = ScriptGuard::patch(0x40, 0, 0);
+            let _c = ScriptGuard::patch(0x40, 2, 0);
+            let g = body_group();
+            unsafe { start_zoid_equipment_animation(0x40, 4) };
+            assert_eq!((phase(g), selector(g), equip_state()), (1, 2, (2, 0)));
+            let g = body_group();
+            unsafe { start_zoid_equipment_animation(0x40, 6) };
+            assert_eq!((phase(g), selector(g), equip_state()), (1, 1, (2, 0)));
+            // Strum Fury slot 0
+            let _d = ScriptGuard::patch(0x41, 0, 0);
+            let g = body_group();
+            unsafe { start_zoid_equipment_animation(0x41, 4) };
+            assert_eq!((phase(g), equip_state()), (1, (2, 0)));
+            assert_eq!(selector(g), 0xEEEE_EEEE, "Strum Fury leaves the selector alone");
+        }
+
+        #[test]
+        fn a_few_zoids_adjust_their_body_animation_when_a_script_starts() {
+            let Some(_guard) = setup() else { return };
+            let script = real_script();
+            let _a = ScriptGuard::patch(0x40, 1, script);
+            let g = body_group();
+            unsafe { start_zoid_equipment_animation(0x40, 5) };
+            assert_eq!((rd32(g + 0x8C), rd32(g + 0x90), equip_state()), (1, 0, (1, 0)));
+            let _b = ScriptGuard::patch(0x74, 2, script);
+            let g = body_group();
+            unsafe { start_zoid_equipment_animation(0x74, 6) };
+            assert_eq!((rd32(g + 0x8C), rd32(g + 0x90), equip_state()), (1, 1, (1, 0)));
+            // other slots of those zoids leave the body group alone
+            let _c = ScriptGuard::patch(0x40, 3, script);
+            let g = body_group();
+            unsafe { start_zoid_equipment_animation(0x40, 7) };
+            assert_eq!((rd32(g + 0x8C), rd32(g + 0x90), equip_state()), (0xEEEE_EEEE, 0xEEEE_EEEE, (1, 0)));
+        }
+
+        #[test]
+        fn resetting_the_equipment_animation_marks_it_ready() {
+            let Some(_guard) = setup() else { return };
+            wr8(EQUIP_STATE, 2);
+            wr8(EQUIP_READY, 0);
+            unsafe { reset_zoid_equipment_animation() };
+            assert_eq!((rd8(EQUIP_SLOT), equip_state()), (0xFF, (0, 1)));
+        }
     }
 }

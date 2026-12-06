@@ -1055,17 +1055,6 @@ void BuildScreenTransitionFrame(void) {
     }
 }
 
-void StopBattleScanlineWindow(void) asm("func_080D1D5C");
-void StopBattleScanlineWindow(void) {
-    *(volatile u16 *)GBA_PTR(0x04000208u) = 0;
-    ClearHBlankCallback(1);
-    u16 dispcnt = *(volatile u16 *)GBA_PTR(0x0300004Cu);
-    *(volatile u16 *)GBA_PTR(0x0300004Cu) = (u16)((dispcnt & 0x7DFFu) | 0x400u);
-    *(volatile u8 *)GBA_PTR(0x03000074u) &= 0xFBu;
-    *(volatile u16 *)GBA_PTR(0x04000208u) = 1;
-    *(volatile u8 *)GBA_PTR(0x02034863u) = 0;
-}
-
 void UpdateBattleScanlineWindowDisplay(s32 begin_frame) asm("func_080D2050");
 void UpdateBattleScanlineWindowDisplay(s32 begin_frame) {
     (void)begin_frame;
