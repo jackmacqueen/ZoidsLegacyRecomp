@@ -6151,5 +6151,151 @@ mod tests {
                 assert_eq!(moved_at.iter().map(|&(n, i)| (n as i32, i)).collect::<Vec<_>>(), expected, "zoid {zoid:#x} slot {slot}");
             }
         }
+
+        // ---- streak particles ----
+        unsafe extern "C" {
+            #[link_name = "func_080CCF60"]
+            fn emit_streaks_around_group(group: u32);
+            #[link_name = "func_080CD05C"]
+            fn emit_phalanx_streaks(group: u32);
+            #[link_name = "func_080CCEF0"]
+            fn update_horizontal_streak(sprite: u32);
+            #[link_name = "func_080CCF3C"]
+            fn load_streak_graphics(group: u32);
+        }
+        const STREAK_GROUP: u32 = ANIM_SCRATCH + 0x1500;
+
+        fn streak_group(side: u8, x: i32, y: i32) {
+            clear_anim_state();
+            wr8(SCENE_SIDE, side);
+            wr32(STREAK_GROUP, 1);
+            wr32(STREAK_GROUP + 4, x as u32);
+            wr32(STREAK_GROUP + 8, y as u32);
+            for i in 0..32 { wr32(STREAK_GROUP + 12 + i * 4, 0); }
+        }
+        fn streak_slot(i: u32) -> u32 { rd32(STREAK_GROUP + 12 + i * 4) }
+
+        #[test]
+        fn streaks_around_a_group_start_near_it_with_a_random_speed() {
+            let Some(_guard) = setup() else { return };
+            let (r_anim, r_y, r_x, r_speed) = (0x9000i32, 0x7FFFi32, 0x7FFFi32, 0x7FFFi32);
+            for side in [0u8, 1] {
+                streak_group(side, 120, 80);
+                script(&[r_anim, r_y, r_x, r_speed]);
+                unsafe { emit_streaks_around_group(STREAK_GROUP) };
+                assert_eq!(unconsumed(), 0, "four random numbers per particle");
+                let sprite = streak_slot(0);
+                assert_ne!(sprite, 0);
+                assert!((1..32).all(|i| streak_slot(i) == 0));
+                assert_eq!(rd16(sprite + 6) as i16 as i32, 80 + (r_y * 0x41 >> 15) - 0x20, "side {side} y");
+                let x = if side == 0 { 120 + (r_x * 0x41 >> 15) - 0x20 } else { (r_x * 0x41 >> 15) - 120 + 0xD0 };
+                assert_eq!(rd32(sprite + 0x28), (x << 8) as u32, "side {side} start x");
+                assert_eq!(rd32(sprite + 0x2C), ((r_speed * 0x101) >> 15) as u32 + 0x200, "side {side} speed");
+                assert_eq!(rd32(sprite + 0x24), 0x080C_CEF1, "moved by the streak updater");
+                assert_eq!(rd32(sprite) & 0x8000 != 0, side != 0, "mirrored on the other side");
+                assert_eq!(rd16(sprite + 0x12), ((r_anim as u32 * 4) >> 16) as u16, "animation picked by the first number");
+            }
+        }
+
+        #[test]
+        fn streaks_go_in_the_first_free_slot_and_stop_when_full() {
+            let Some(_guard) = setup() else { return };
+            streak_group(0, 100, 100);
+            wr32(STREAK_GROUP + 12, 0x1111);
+            wr32(STREAK_GROUP + 16, 0x2222);
+            script(&[1, 2, 3, 4]);
+            unsafe { emit_streaks_around_group(STREAK_GROUP) };
+            assert_eq!((streak_slot(0), streak_slot(1)), (0x1111, 0x2222));
+            assert_ne!(streak_slot(2), 0);
+            assert_eq!(streak_slot(3), 0);
+            // the last slot can be used, and with every slot taken nothing happens
+            streak_group(0, 100, 100);
+            for i in 0..31 { wr32(STREAK_GROUP + 12 + i * 4, 0x3333); }
+            script(&[1, 2, 3, 4]);
+            unsafe { emit_streaks_around_group(STREAK_GROUP) };
+            assert_ne!(streak_slot(31), 0x3333);
+            assert_ne!(streak_slot(31), 0);
+            wr32(STREAK_GROUP + 12 + 31 * 4, 0x4444);
+            script(&[1, 2, 3, 4]);
+            unsafe { emit_streaks_around_group(STREAK_GROUP) };
+            assert_eq!(unconsumed(), 4, "a full group spends no random numbers");
+            assert_eq!(streak_slot(31), 0x4444);
+        }
+
+        #[test]
+        fn phalanx_streaks_start_at_the_volley_edge_and_faster_ones_have_higher_numbers() {
+            let Some(_guard) = setup() else { return };
+            for side in [0u8, 1] {
+                for (r_anim, r_y) in [(0x0000i32, 0x0000i32), (0x7FFF, 0x7FFF), (0x3000, 0x5555)] {
+                    streak_group(side, 0, 0);
+                    script(&[r_anim, r_y]);
+                    unsafe { emit_phalanx_streaks(STREAK_GROUP) };
+                    assert_eq!(unconsumed(), 0);
+                    let sprite = streak_slot(0);
+                    let anim = (r_anim * 5) >> 15;
+                    assert_eq!(rd16(sprite + 0x12) as i32, anim);
+                    assert_eq!(rd16(sprite + 6) as i16 as i32, (r_y * 0x102) >> 16, "side {side}");
+                    assert_eq!(rd32(sprite + 0x28), if side != 0 { 0xF000 } else { 0 });
+                    assert_eq!(rd32(sprite + 0x2C), (anim as u32 + 1) << 10);
+                    assert_eq!(rd32(sprite) & 0x8000 != 0, side != 0);
+                    assert!(((1..32).all(|i| streak_slot(i) == 0)));
+                }
+            }
+            streak_group(0, 0, 0);
+            wr32(STREAK_GROUP + 12, 0x99);
+            script(&[0x100, 0x100]);
+            unsafe { emit_phalanx_streaks(STREAK_GROUP) };
+            assert_eq!((streak_slot(0), unconsumed() == 2), (0x99, false));
+            assert_ne!(streak_slot(1), 0, "used the next free slot");
+            streak_group(0, 0, 0);
+            for i in 0..31 { wr32(STREAK_GROUP + 12 + i * 4, 0x3333); }
+            script(&[0x100, 0x100]);
+            unsafe { emit_phalanx_streaks(STREAK_GROUP) };
+            assert!(streak_slot(31) != 0 && streak_slot(31) != 0x3333, "the last slot can be used");
+        }
+
+        #[test]
+        fn streaks_move_sideways_and_vanish_at_the_screen_edge() {
+            let Some(_guard) = setup() else { return };
+            let sprite = fake_sprite(2);
+            // (flags, x_fixed8, speed_fixed8, expected x, destroyed)
+            for (flags, fixed, speed, x, gone) in [
+                (0u32, 0x1000u32, 0x300u32, 0x13i16, false),
+                (0, 0x11000, 0xFF, 0x110, false),
+                (0, 0x11000, 0x100, 0x111, true),
+                (0x8000, 0x5000, 0x300, 0x4D, false),
+                (0x8000, 0x100, 0x100, 0, false),
+                (0x8000, 0x100, 0x101, -1, true),
+            ] {
+                wr32(sprite, flags | 1);
+                wr32(sprite + 0x28, fixed);
+                wr32(sprite + 0x2C, speed);
+                wr16(sprite + 4, 0x7777);
+                unsafe { update_horizontal_streak(sprite) };
+                let moved = if flags == 0 { fixed.wrapping_add(speed) } else { fixed.wrapping_sub(speed) };
+                assert_eq!(rd32(sprite + 0x28), moved, "flags {flags:#x} fixed {fixed:#x}");
+                assert_eq!(rd16(sprite + 4) as i16, x, "flags {flags:#x} fixed {fixed:#x}");
+                assert_eq!(rd32(sprite) & 1 == 0, gone, "flags {flags:#x} fixed {fixed:#x}");
+            }
+        }
+
+        #[test]
+        fn streak_graphics_are_loaded_for_the_groups_palette_variant() {
+            let Some(_guard) = setup() else { return };
+            let palette = |n: u32| (0..16).map(|i| rd16(0x0500_0200 + n * 32 + i * 2)).collect::<Vec<_>>();
+            let tiles = || (0..64).map(|i| rd16(0x0601_0000 + 0x35C * 32 + i * 2)).collect::<Vec<_>>();
+            let mut seen = vec![];
+            for variant in 0..3u32 {
+                for i in 0..16 { wr16(0x0500_0200 + 10 * 32 + i * 2, 0xAAAA); }
+                for i in 0..64 { wr16(0x0601_0000 + 0x35C * 32 + i * 2, 0xAAAA); }
+                streak_group(0, 0, 0);
+                wr32(STREAK_GROUP + 0x8C, variant);
+                unsafe { load_streak_graphics(STREAK_GROUP) };
+                assert!(palette(10).iter().any(|&c| c != 0xAAAA), "variant {variant}: object palette bank 10 is loaded");
+                assert!(tiles().iter().any(|&c| c != 0xAAAA), "variant {variant}: tiles go to tile 0x35C");
+                seen.push((palette(10), tiles()));
+            }
+            assert!(seen[0] != seen[1] || seen[1] != seen[2], "the variant chooses which resource is loaded");
+        }
     }
 }
