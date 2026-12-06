@@ -6397,5 +6397,90 @@ mod tests {
             assert_eq!((preview_current(0), preview_current(1)), (5, 5));
             assert!((0..32).all(|i| preview_slot(i) == fake_sprite(5) || preview_slot(i) == 0));
         }
+
+        // ---- target area cursors ----
+        unsafe extern "C" {
+            #[link_name = "func_080CC49C"]
+            fn position_target_area_cursors(target_side: u8);
+        }
+        const SELECTION_RAM: u32 = BATTLE_STATE + 0xA1AF;
+        fn area_item(area: u8) -> Option<u32> {
+            (1..700u32).find(|&i| catalog_flags(i) & 1 == 0 && rd8(EQUIPMENT_CATALOG + i * EQUIPMENT_RECORD_SIZE + 9) == area && catalog_power(i) > 0)
+        }
+
+        #[test]
+        fn area_cursors_cover_the_positions_the_attack_hits() {
+            let Some(_guard) = setup() else { return };
+            // offsets from the chosen position, per cursor 1..=6
+            let shapes: [(u8, [i32; 6]); 6] = [
+                (0, [0, 0, 0, 0, 0, 0]),
+                (1, [0, 3, 3, 3, 3, 3]),
+                (2, [0, 1, 1, 1, 1, 1]),
+                (3, [0, 1, 2, 2, 2, 2]),
+                (4, [0, 1, 3, 4, 4, 4]),
+                (5, [0, 1, 2, 3, 4, 5]),
+            ];
+            let mut tested = 0;
+            for (area, offsets) in shapes {
+                let Some(item) = area_item(area) else { continue };
+                tested += 1;
+                for side in [0u8, 1] {
+                    for choice in [0u32, 1, 4, 8] {
+                        setup_fake_cursors();
+                        for i in 1..7 { wr32(fake_sprite(i), 0x1000 | 0x20); }
+                        weapon_unit(item);
+                        wr8(SCENE_SIDE, 0);
+                        wr8(SCENE_SIDE + 1, 0);
+                        wr8(SELECTION_RAM, 0);
+                        wr8(SELECTION_RAM + 1, 0);
+                        wr8(SELECTION_RAM + 4, choice as u8);
+                        unsafe { position_target_area_cursors(side) };
+                        for (i, off) in offsets.iter().enumerate() {
+                            let slot = i as u32 + 1;
+                            let pos = choice as i32 + off;
+                            let (mut x, mut y) = ((1 - pos / 3) * 32 + 24, (2 - pos % 3) * 32 + 24);
+                            if side == 0 { x = 0x50 - x; y = 0x70 - y; }
+                            assert_eq!((rd16(CURSOR_TARGET + slot * 4) as i16 as i32, rd16(CURSOR_TARGET + slot * 4 + 2) as i16 as i32), (x, y),
+                                       "area {area} side {side} choice {choice} cursor {slot}");
+                            assert_eq!(rd32(fake_sprite(slot)), 0x20, "cursor {slot} loses its background-relative flag");
+                        }
+                    }
+                }
+            }
+            assert_eq!(tested, 6, "the catalog has weapons for every grid area shape");
+        }
+
+        #[test]
+        fn areas_that_are_not_on_the_target_grid_leave_the_cursors_where_they_are() {
+            let Some(_guard) = setup() else { return };
+            for area in [6u8] {
+                let item = (1..700u32).find(|&i| rd8(EQUIPMENT_CATALOG + i * EQUIPMENT_RECORD_SIZE + 9) == area).expect("an item of this area shape");
+                setup_fake_cursors();
+                for i in 1..7 { wr16(CURSOR_TARGET + i * 4, 0x1234); wr16(CURSOR_TARGET + i * 4 + 2, 0x4321); }
+                weapon_unit(item);
+                wr8(SELECTION_RAM, 0);
+                wr8(SELECTION_RAM + 1, 0);
+                wr8(SELECTION_RAM + 4, 4);
+                unsafe { position_target_area_cursors(0) };
+                for i in 1..7 { assert_eq!((rd16(CURSOR_TARGET + i * 4), rd16(CURSOR_TARGET + i * 4 + 2)), (0x1234, 0x4321), "area {area} cursor {i}"); }
+            }
+        }
+
+        #[test]
+        fn area_cursors_follow_the_action_being_chosen() {
+            let Some(_guard) = setup() else { return };
+            let item = area_item(1).expect("a column weapon");
+            setup_fake_cursors();
+            weapon_unit(item);
+            wr8(SELECTION_RAM, 1);
+            wr8(SELECTION_RAM + 1, 3); // the first action's (empty) slot must not be used
+            wr8(SELECTION_RAM + 2, 0);
+            wr8(SELECTION_RAM + 4, 0);
+            wr8(SELECTION_RAM + 5, 5);
+            unsafe { position_target_area_cursors(1) };
+            let pos = |slot: u32| (rd16(CURSOR_TARGET + slot * 4) as i16 as i32, rd16(CURSOR_TARGET + slot * 4 + 2) as i16 as i32);
+            assert_eq!(pos(1), ((1 - 5 / 3) * 32 + 24, (2 - 5 % 3) * 32 + 24), "target choice of action 1");
+            assert_eq!(pos(2), ((1 - 8 / 3) * 32 + 24, (2 - 8 % 3) * 32 + 24), "column partner is three positions on");
+        }
     }
 }
