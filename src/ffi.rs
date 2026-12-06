@@ -6893,5 +6893,106 @@ mod tests {
                 }
             }
         }
+
+        // ---- scene background graphics ----
+        unsafe extern "C" {
+            #[link_name = "func_0809A5B4"]
+            fn load_scene_background(id: i32, size: i32, gfx_block: i32, screen_block: i32, normal_block: i32);
+            #[link_name = "func_080ECD34"]
+            fn lz77_to_vram(src: usize, dst: usize);
+            #[link_name = "func_0809A1BC"]
+            fn load_compressed_palette(src: usize, dst: usize, work: usize);
+        }
+        fn vram_bytes(addr: u32, len: u32) -> Vec<u8> { (0..len).map(|i| rd8(addr + i)).collect() }
+        fn reset_scene_vram() {
+            for i in 0..0x1_8000u32 { wr8(0x0600_0000 + i, 0xAA); }
+            for i in 0..0x200u32 { wr8(0x0500_0000 + i, 0x55); }
+        }
+        fn scene_tilemap(screen: u32) -> Vec<u16> { (0..0x400u32).map(|i| rd16(0x0600_0000 + (screen << 11) + i * 2)).collect() }
+
+        #[test]
+        fn tabled_scene_backgrounds_load_tiles_palette_and_a_mirrored_tilemap() {
+            let Some(_guard) = setup() else { return };
+            for (id, size, gfx, screen, normal) in [(0i32, 0i32, 2i32, 28i32, 1i32), (5, 2, 3, 30, 0), (0x17, 3, 2, 29, 1), (0x10, 4, 1, 31, 3), (0x17, 1, 2, 28, 0)] {
+                reset_scene_vram();
+                unsafe { load_scene_background(id, size, gfx, screen, normal) };
+                let record = 0x087A_F794 + id as u32 * 24 + if size > 2 { (size as u32 - 2) * 8 } else { 0 };
+                assert_eq!(rd16(0x0400_000C), ((screen << 8) | (normal << 2) | 0x83) as u16, "background control id {id}");
+                let tiles = vram_bytes(0x0600_0000 + ((gfx as u32) << 14), 0x2000);
+                let palette = vram_bytes(0x0500_0080, 0x80);
+                let map = scene_tilemap(screen as u32);
+                reset_scene_vram();
+                unsafe { lz77_to_vram(rd32(record) as usize, 0x0600_0000 + ((gfx as usize) << 14)) };
+                assert_eq!(tiles, vram_bytes(0x0600_0000 + ((gfx as u32) << 14), 0x2000), "tiles id {id} size {size}");
+                unsafe { load_compressed_palette(rd32(record + 4) as usize, 0x0500_0080, 0x0200_2880) };
+                assert_eq!(palette, vram_bytes(0x0500_0080, 0x80), "palette id {id} size {size}");
+                let first = (((gfx - normal) & 0xFF) as u16) << 8;
+                for row in 0..32usize {
+                    for col in 0..16usize {
+                        let expected = if row < 16 { first + (row * 16 + col) as u16 } else { 0 };
+                        assert_eq!(map[row * 32 + col], expected, "id {id} row {row} col {col}");
+                        assert_eq!(map[row * 32 + 16 + col], expected, "id {id} row {row} mirrored col {col}");
+                    }
+                }
+            }
+        }
+
+        #[test]
+        fn effect_backdrops_flag_the_top_of_the_tilemap_and_only_the_first_loads_sprites() {
+            let Some(_guard) = setup() else { return };
+            for id in [0xFDi32, 0xFE] {
+                reset_scene_vram();
+                unsafe { load_scene_background(id, 0, 2, 29, 1) };
+                assert_eq!(rd16(0x0400_000C), ((29 << 8) | (2 << 2) | 3) as u16);
+                let tiles = vram_bytes(0x0600_8000, 0x2000);
+                let palette = vram_bytes(0x0500_0080, 0x80);
+                let map = scene_tilemap(29);
+                let sprites = vram_bytes(0x0601_0000, 0x6000);
+                reset_scene_vram();
+                if id == 0xFD { unsafe { load_sprite_graphics(0x087A_F9D4, 9, 0x180, 3) }; }
+                assert_eq!(sprites, vram_bytes(0x0601_0000, 0x6000), "sprite graphics for 0xFD only");
+                assert_eq!(sprites.iter().any(|&b| b != 0xAA), id == 0xFD);
+                reset_scene_vram();
+                unsafe { lz77_to_vram(0x0842_1FCC, 0x0600_8000) };
+                let mut expected_tiles = vram_bytes(0x0600_8000, 0x2000);
+                for i in 0..32 { expected_tiles[0x200 + i] = 0; }
+                assert_eq!(tiles, expected_tiles, "effect tiles, with 16 blank tiles at +0x200");
+                unsafe { lz77_to_vram(0x0842_20B4, 0x0500_0080) };
+                assert_eq!(palette, vram_bytes(0x0500_0080, 0x80));
+                unsafe { lz77_to_vram(0x0842_20DC, 0x0600_0000 + (29 << 11)) };
+                let raw = scene_tilemap(29);
+                for i in 0..0x400usize {
+                    let expected = if i < 0x280 { raw[i] | 0x4000 } else { 0x10 };
+                    assert_eq!(map[i], expected, "id {id} entry {i}");
+                }
+            }
+        }
+
+        #[test]
+        fn the_launch_backdrop_sets_scroll_clears_the_skip_flag_and_blanks_the_first_colour() {
+            let Some(_guard) = setup() else { return };
+            reset_scene_vram();
+            wr8(0x0203_3F54, 0x55);
+            wr32(0x0300_0058, 7);
+            wr32(0x0300_0068, 7);
+            unsafe { load_scene_background(0xFF, 0, 2, 29, 1) };
+            assert_eq!(rd16(0x0400_000C), ((29 << 8) | (2 << 2) | 3) as u16);
+            assert_eq!((rd32(0x0300_0058), rd32(0x0300_0068)), (0x2000, 0xFFFF_F000));
+            assert_eq!(rd8(0x0203_3F54), 0);
+            assert_eq!(rd16(0x0500_0000), 0);
+            let tiles = vram_bytes(0x0600_8000, 0x2000);
+            let map = scene_tilemap(29);
+            reset_scene_vram();
+            unsafe { lz77_to_vram(0x083C_71E0, 0x0600_8000) };
+            let mut expected_tiles = vram_bytes(0x0600_8000, 0x2000);
+            for i in 0..32 { expected_tiles[0x7A0 + i] = 0; }
+            assert_eq!(tiles, expected_tiles);
+            unsafe { lz77_to_vram(0x083C_77FC, 0x0600_0000 + (29 << 11)) };
+            let raw = scene_tilemap(29);
+            for i in 0..0x400usize {
+                let expected = if i < 0x100 { raw[i] | 0x4000 } else { 0x3D };
+                assert_eq!(map[i], expected, "entry {i}");
+            }
+        }
     }
 }
