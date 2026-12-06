@@ -27,7 +27,7 @@ Earlier verification: listing every `asm("func_08...")` that `game/modes/run_bat
 - Dependencies are transitive: each target above may pull in more uncompiled callees, so re-run the check after each port.
 
 ### Known stubs that real battle code calls
-- `UpdatePilotAbilities` (`func_080E705C`) is still a no-op stub in `sram_and_menus.c` (the decomp is `zoids/update_pilot_abilities.c`, not yet compiled). `InitializePlayerBattleUnits` calls it for the transport units, so their pilot ability tables stay empty until it is ported.
+- None for pilot abilities: `UpdatePilotAbilities` (`func_080E705C`) is now the real port (`zoids/update_pilot_abilities.c`, disassembled from the ROM; kinds 25/26/34/35 are never learned). Pilot ability tables are now populated for battle units.
 
 ### Already ported (no shim existed)
 - `AddBattleEffect` (`func_080BE65C`) and `RemoveBattleUnitFromTurnOrder` (`func_080C02B4`) are now compiled from the decomp.
@@ -48,7 +48,7 @@ Run after every batch:
 cargo test
 ```
 - `.cargo/config.toml` sets `ZOIDS_STRICT_CALLBACKS = "1"` by default.
-- `build.rs` must pass `run_static_porting_checks()` with zero warnings, and all 131 tests (`ppu::tests::*`, `ffi::tests::*`, and `ffi::tests::battle_c::*`) must pass.
+- `build.rs` must pass `run_static_porting_checks()` with zero warnings, and all 143 tests (`ppu::tests::*`, `ffi::tests::*`, and `ffi::tests::battle_c::*`) must pass.
 - `ffi::tests::battle_c::*` (in `src/ffi.rs`) call the ported battle C directly through FFI by `func_08...` alias and poke/read GBA memory at its real fixed addresses (RAM, ROM, sprites). When you port a function, add tests there; a good check is to mutate the C and confirm a test fails (beware equivalent mutants). They `return` early if no ROM is loaded, so a missing `ZoidsLegacy.gba` makes them pass vacuously.
 - Known open question: `AddBattleEffect`'s slot scan can reach index 32 (one past `effects[]`) because it wraps only when `slot > 0x1F`; the C matches the m2c output but is untested for a full table.
 

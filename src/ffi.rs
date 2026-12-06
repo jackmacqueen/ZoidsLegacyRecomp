@@ -3937,5 +3937,263 @@ mod tests {
             wr8(unit_addr(1, 2) + 0xBB, 0);
             assert_eq!(unsafe { find_active_auxiliary_effect_value(1, 2, 0) }, 10, "kind 0 matches the first slot, whose value is 10");
         }
+
+        // ============================ UpdatePilotAbilities ============================
+
+        const ABILITY_SCHEDULE: u32 = 0x087B_79B0;
+        const ABILITY_ROW_SIZE: u32 = 60;
+        const ABILITY_RESULTS: u32 = 0x0203_2E20;
+        const TEST_PILOT_ID: u32 = 60;
+
+        unsafe extern "C" {
+            #[link_name = "func_080E705C"]
+            fn update_pilot_abilities(pilot: usize, rebuild_all: u8) -> i32;
+        }
+
+        /// Replaces one pilot's schedule row in the ROM table with (level, kind, value) entries and restores it on drop.
+        struct ScheduleGuard { id: u32, saved: [u8; 60] }
+        impl ScheduleGuard {
+            fn patch(id: u32, entries: &[(i16, u16, u16)]) -> Self {
+                let mut saved = [0u8; 60];
+                for (i, b) in saved.iter_mut().enumerate() {
+                    *b = rd8(ABILITY_SCHEDULE + id * ABILITY_ROW_SIZE + i as u32);
+                    wr8(ABILITY_SCHEDULE + id * ABILITY_ROW_SIZE + i as u32, 0);
+                }
+                for (i, &(level, kind, value)) in entries.iter().enumerate() {
+                    let a = ABILITY_SCHEDULE + id * ABILITY_ROW_SIZE + i as u32 * 6;
+                    wr16(a, level as u16);
+                    wr16(a + 2, kind);
+                    wr16(a + 4, value);
+                }
+                ScheduleGuard { id, saved }
+            }
+        }
+        impl Drop for ScheduleGuard {
+            fn drop(&mut self) {
+                for (i, b) in self.saved.iter().enumerate() {
+                    wr8(ABILITY_SCHEDULE + self.id * ABILITY_ROW_SIZE + i as u32, *b);
+                }
+            }
+        }
+
+        fn ability_pilot() -> u32 { unit_addr(1, 5) + 0x70 }
+        /// A blank pilot record with the test pilot id and the given level.
+        fn fresh_pilot(level: u8) -> u32 {
+            let p = ability_pilot();
+            for off in 0..0x40 { wr8(p + off, 0); }
+            wr8(p, TEST_PILOT_ID as u8);
+            wr8(p + 0x30, level);
+            for off in 0..21 { wr8(ABILITY_RESULTS + off, 0xEE); }
+            p
+        }
+        fn kinds(p: u32) -> Vec<u8> { (0..10).map(|i| rd8(p + 8 + i)).collect() }
+        fn ability_values(p: u32) -> Vec<i16> { (0..10).map(|i| rd16(p + 0x12 + i * 2) as i16).collect() }
+        fn set_kinds(p: u32, k: &[u8]) { for (i, &v) in k.iter().enumerate() { wr8(p + 8 + i as u32, v); } }
+        fn learned() -> (u8, Vec<u8>, Vec<u8>) {
+            let n = rd8(ABILITY_RESULTS);
+            ((n), (0..n as u32).map(|i| rd8(ABILITY_RESULTS + 1 + i)).collect(), (0..n as u32).map(|i| rd8(ABILITY_RESULTS + 11 + i)).collect())
+        }
+        fn run_abilities(p: u32, rebuild: bool) -> i32 { unsafe { update_pilot_abilities(p as usize, rebuild as u8) } }
+
+        #[test]
+        fn leveling_up_learns_only_entries_for_exactly_the_new_level() {
+            let Some(_guard) = setup() else { return };
+            let _s = ScheduleGuard::patch(TEST_PILOT_ID, &[(5, 20, 7), (6, 17, 3), (5, 18, 9)]);
+            let p = fresh_pilot(5);
+            assert_eq!(run_abilities(p, false), 1);
+            assert_eq!(kinds(p)[..3], [20, 18, 0]);
+            assert_eq!(ability_values(p)[..2], [7, 9]);
+            assert_eq!(learned(), (2, vec![20, 18], vec![7, 9]));
+            let p = fresh_pilot(4);
+            assert_eq!(run_abilities(p, false), 0, "nothing at level 4");
+            assert_eq!(learned().0, 0);
+            assert_eq!(kinds(p), vec![0; 10]);
+            let p = fresh_pilot(7);
+            assert_eq!(run_abilities(p, false), 0, "entries for lower levels are not re-learned");
+        }
+
+        #[test]
+        fn rebuilding_forgets_everything_then_learns_all_entries_up_to_the_level() {
+            let Some(_guard) = setup() else { return };
+            let _s = ScheduleGuard::patch(TEST_PILOT_ID, &[(1, 20, 7), (5, 17, 3), (6, 18, 9)]);
+            let p = fresh_pilot(5);
+            set_kinds(p, &[50, 51, 52]);
+            assert_eq!(run_abilities(p, true), 1);
+            assert_eq!(kinds(p)[..4], [20, 17, 0, 0], "old abilities are cleared, entries above the level are not learned");
+            assert_eq!(learned(), (2, vec![20, 17], vec![7, 3]));
+            let p = fresh_pilot(1);
+            set_kinds(p, &[50]);
+            assert_eq!(run_abilities(p, true), 1);
+            assert_eq!(kinds(p)[..2], [20, 0], "a level equal to the entry's counts");
+            let p = fresh_pilot(0);
+            assert_eq!(run_abilities(p, true), 0);
+        }
+
+        #[test]
+        fn empty_level_empty_kind_and_unlearnable_kinds_are_skipped() {
+            let Some(_guard) = setup() else { return };
+            let _s = ScheduleGuard::patch(TEST_PILOT_ID, &[
+                (0, 20, 1), (1, 0, 1), (1, 25, 1), (1, 26, 1), (1, 34, 1), (1, 35, 1), (1, 24, 1), (1, 36, 1),
+            ]);
+            let p = fresh_pilot(1);
+            assert_eq!(run_abilities(p, false), 1);
+            assert_eq!(kinds(p)[..3], [24, 36, 0]);
+            assert_eq!(learned(), (2, vec![24, 36], vec![1, 1]));
+        }
+
+        #[test]
+        fn a_stored_value_is_cut_to_eight_bits() {
+            let Some(_guard) = setup() else { return };
+            let _s = ScheduleGuard::patch(TEST_PILOT_ID, &[(1, 20, 0x1234)]);
+            let p = fresh_pilot(1);
+            run_abilities(p, false);
+            assert_eq!(ability_values(p)[0], 0x34);
+            assert_eq!(learned(), (1, vec![20], vec![0x34]));
+        }
+
+        #[test]
+        fn tiered_abilities_replace_the_tier_they_upgrade() {
+            let Some(_guard) = setup() else { return };
+            // (lowest kind, highest kind) of each group that replaces within itself
+            for (first, last) in [(1u16, 2u16), (6, 8), (9, 11), (12, 14), (15, 16), (21, 22)] {
+                for old in first..=last {
+                    for new in first..=last {
+                        let _s = ScheduleGuard::patch(TEST_PILOT_ID, &[(1, old, 1), (2, new, 2)]);
+                        let p = fresh_pilot(2);
+                        run_abilities(p, true);
+                        assert_eq!(kinds(p)[..2], [new as u8, 0], "{old} then {new} leaves only {new}");
+                        assert_eq!(ability_values(p)[0], 2);
+                    }
+                }
+            }
+            // neighbouring groups do not clear each other
+            for (a, b) in [(2u16, 6u16), (8, 9), (11, 12), (14, 15), (16, 21), (22, 24), (5, 6), (14, 16), (13, 15)] {
+                let _s = ScheduleGuard::patch(TEST_PILOT_ID, &[(1, a, 1), (2, b, 2)]);
+                let p = fresh_pilot(2);
+                run_abilities(p, true);
+                assert_eq!(kinds(p)[..2], [a as u8, b as u8], "{a} and {b} are in different groups");
+            }
+        }
+
+        #[test]
+        fn replacement_groups_leave_the_kinds_just_outside_them_alone() {
+            let Some(_guard) = setup() else { return };
+            for (first, last) in [(1u16, 2u16), (3, 5), (6, 8), (9, 11), (12, 14), (15, 16), (21, 22)] {
+                for new in first..=last {
+                    let _s = ScheduleGuard::patch(TEST_PILOT_ID, &[(3, new, 5)]);
+                    let p = fresh_pilot(3);
+                    let mut slot = 0;
+                    for neighbour in [first.wrapping_sub(1), last + 1] {
+                        if neighbour != 0 {
+                            wr8(p + 8 + slot, neighbour as u8);
+                            wr16(p + 0x12 + slot as u32 * 2, 5); // same value, in case proficiencies compare it
+                            slot += 1;
+                        }
+                    }
+                    run_abilities(p, false);
+                    let k = kinds(p);
+                    let mut expected = vec![0u8; 10];
+                    let mut i = 0;
+                    for neighbour in [first.wrapping_sub(1), last + 1] {
+                        if neighbour != 0 { expected[i] = neighbour as u8; i += 1; }
+                    }
+                    expected[i] = new as u8;
+                    assert_eq!(k, expected, "learning {new} must keep the neighbouring kinds");
+                }
+            }
+        }
+
+        #[test]
+        fn entries_with_level_zero_are_never_learned_even_when_rebuilding() {
+            let Some(_guard) = setup() else { return };
+            let _s = ScheduleGuard::patch(TEST_PILOT_ID, &[(0, 20, 1), (1, 17, 2)]);
+            let p = fresh_pilot(5);
+            assert_eq!(run_abilities(p, true), 1);
+            assert_eq!(kinds(p)[..2], [17, 0]);
+            let p = fresh_pilot(0);
+            assert_eq!(run_abilities(p, false), 0, "level 0 pilot with a level 0 entry");
+            assert_eq!(kinds(p), vec![0; 10]);
+        }
+
+        #[test]
+        fn accuracy_bonus_and_penalty_pairs_replace_each_other() {
+            let Some(_guard) = setup() else { return };
+            for (penalty, bonus) in [(24u16, 33u16), (27, 36), (28, 37), (29, 38), (30, 39)] {
+                for (old, new) in [(penalty, bonus), (bonus, penalty), (penalty, penalty), (bonus, bonus)] {
+                    let _s = ScheduleGuard::patch(TEST_PILOT_ID, &[(1, old, 1), (2, new, 2)]);
+                    let p = fresh_pilot(2);
+                    run_abilities(p, true);
+                    assert_eq!(kinds(p)[..2], [new as u8, 0], "{old} then {new}");
+                }
+            }
+            // different weapon types are independent
+            let _s = ScheduleGuard::patch(TEST_PILOT_ID, &[(1, 27, 1), (2, 28, 2), (2, 29, 3), (2, 30, 4)]);
+            let p = fresh_pilot(2);
+            run_abilities(p, true);
+            assert_eq!(kinds(p)[..4], [27, 28, 29, 30]);
+        }
+
+        #[test]
+        fn zoid_proficiencies_replace_only_the_same_zoid_type() {
+            let Some(_guard) = setup() else { return };
+            let _s = ScheduleGuard::patch(TEST_PILOT_ID, &[(1, 3, 10), (1, 4, 20), (2, 5, 10)]);
+            let p = fresh_pilot(2);
+            run_abilities(p, true);
+            assert_eq!(kinds(p)[..3], [5, 4, 0], "the value-10 proficiency was replaced in slot 0, value 20 stays");
+            assert_eq!(ability_values(p)[..2], [10, 20]);
+            let _s2 = ScheduleGuard::patch(TEST_PILOT_ID, &[(1, 3, 10), (2, 4, 11)]);
+            let p = fresh_pilot(2);
+            run_abilities(p, true);
+            assert_eq!(kinds(p)[..2], [3, 4], "different zoid types are independent");
+            let _s3 = ScheduleGuard::patch(TEST_PILOT_ID, &[(1, 6, 10), (2, 3, 10)]);
+            let p = fresh_pilot(2);
+            run_abilities(p, true);
+            assert_eq!(kinds(p)[..2], [6, 3], "only kinds 3-5 count as proficiencies");
+        }
+
+        #[test]
+        fn other_kinds_only_replace_a_copy_of_themselves() {
+            let Some(_guard) = setup() else { return };
+            for kind in [17u16, 18, 19, 20, 23, 31, 32, 40, 200] {
+                let _s = ScheduleGuard::patch(TEST_PILOT_ID, &[(1, kind, 1), (2, kind, 2)]);
+                let p = fresh_pilot(2);
+                run_abilities(p, true);
+                assert_eq!(kinds(p)[..2], [kind as u8, 0], "kind {kind} appears once");
+                assert_eq!(ability_values(p)[0], 2, "kind {kind} keeps the newest value");
+            }
+            let _s = ScheduleGuard::patch(TEST_PILOT_ID, &[(1, 17, 1), (2, 18, 2), (2, 19, 3)]);
+            let p = fresh_pilot(2);
+            run_abilities(p, true);
+            assert_eq!(kinds(p)[..3], [17, 18, 19], "the strategy commands do not replace each other");
+        }
+
+        #[test]
+        fn a_new_ability_takes_the_first_free_slot_and_is_dropped_when_full() {
+            let Some(_guard) = setup() else { return };
+            let _s = ScheduleGuard::patch(TEST_PILOT_ID, &[(3, 20, 5)]);
+            let p = fresh_pilot(3);
+            set_kinds(p, &[50, 0, 51]);
+            assert_eq!(run_abilities(p, false), 1);
+            assert_eq!(kinds(p)[..4], [50, 20, 51, 0], "fills the hole in slot 1");
+            let p = fresh_pilot(3);
+            set_kinds(p, &[50, 51, 52, 53, 54, 55, 56, 57, 58, 0]);
+            assert_eq!(run_abilities(p, false), 1);
+            assert_eq!(kinds(p)[9], 20, "the last slot can be used");
+            let p = fresh_pilot(3);
+            set_kinds(p, &[50, 51, 52, 53, 54, 55, 56, 57, 58, 59]);
+            assert_eq!(run_abilities(p, false), 0, "no room: nothing learned");
+            assert_eq!(kinds(p), vec![50, 51, 52, 53, 54, 55, 56, 57, 58, 59]);
+            assert_eq!(learned().0, 0);
+        }
+
+        #[test]
+        fn replacing_an_ability_frees_a_slot_for_the_new_one_even_when_full() {
+            let Some(_guard) = setup() else { return };
+            let _s = ScheduleGuard::patch(TEST_PILOT_ID, &[(3, 7, 5)]);
+            let p = fresh_pilot(3);
+            set_kinds(p, &[50, 51, 52, 53, 54, 6, 56, 57, 58, 59]);
+            assert_eq!(run_abilities(p, false), 1);
+            assert_eq!(kinds(p), vec![50, 51, 52, 53, 54, 7, 56, 57, 58, 59]);
+        }
     }
 }

@@ -797,14 +797,6 @@ void UnlockZoidData(s32 id) { (void)id; }
 void AddZoidCoresToInventory(s32 id, s32 qty) asm("func_080E5E0C");
 void AddZoidCoresToInventory(s32 id, s32 qty) { (void)id; (void)qty; }
 
-s32 UpdatePilotAbilities(void *pilot, u8 rebuild_all) asm("func_080E705C");
-s32 UpdatePilotAbilities(void *pilot, u8 rebuild_all) {
-    (void)pilot;
-    (void)rebuild_all;
-    *(volatile u8 *)GBA_PTR(0x02032E20u) = 0;
-    return 0;
-}
-
 /* Replaced stubs: now using real RunPlayerNameEntry from ui/run_player_name_entry.c */
 extern void DrawAppendedWindowTextItem(uintptr_t window) asm("func_0809885C");
 
