@@ -3580,5 +3580,362 @@ mod tests {
             set_equipment(0, 4, 0, GRAVITY_GUN_ITEM as u32);
             assert_eq!(failure(48), FAIL_GRAVITY_GUN);
         }
+
+        // ======================= RollBattleActionOutcomes =======================
+
+        const SELECTION: u32 = BATTLE_STATE + 0xA1AF;
+        const CHOICE_OFFSET: u32 = 0xC;
+        const CHOICE_STRIDE: u32 = 0x94;
+        const GUARD_TABLE: u32 = BATTLE_STATE + 0xA084;
+        const ACTIVE_SIDE: u32 = BATTLE_STATE + 0x27A4;
+        const ACTIVE_PILOT: u32 = BATTLE_STATE + 0x27AC;
+
+        unsafe extern "C" {
+            #[link_name = "func_080E9998"]
+            fn roll_battle_action_outcomes();
+            #[link_name = "func_080E7AE0"]
+            fn find_active_auxiliary_effect_value(side: i32, slot: i32, kind: i32) -> i32;
+            fn native_test_set_rng_script(values: *const i32, count: u32);
+            fn native_test_rng_script_remaining() -> u32;
+        }
+
+        /// Random() value whose `(r * 200) >> 16` equals `roll` (0..=99).
+        fn r_roll(roll: i32) -> i32 { roll * 328 }
+        const R_VARIANT_0: i32 = 0;
+        const R_VARIANT_2: i32 = 21846;
+        /// Status-resistance roll that is not resisted when the target's DCP equals the damage.
+        const R_NO_RESIST: i32 = 16384;
+
+        fn script(values: &[i32]) { unsafe { native_test_set_rng_script(values.as_ptr(), values.len() as u32) } }
+        fn unconsumed() -> u32 { unsafe { native_test_rng_script_remaining() } }
+
+        fn preview_addr(slot: u32, index: u32, choice: u32, side: u32, unit: u32) -> u32 {
+            action_addr(slot, index) + CHOICE_OFFSET + choice * CHOICE_STRIDE + 4 + side * 72 + unit * 12
+        }
+        fn outcome(index: u32, side: u32, unit: u32) -> u8 { rd8(SELECTION + 7 + index * 12 + side * 6 + unit) }
+
+        /// One selected action (equipment slot 0, target choice 0) hitting only player unit 0:
+        /// hit rate `hit`, direct-hit rate `direct`, a valid target, nothing else active.
+        fn roll_arena(hit: u16, direct: u16) {
+            arena();
+            for off in 0..0x2000 { wr8(CHOICES + off, 0); }
+            for off in 0..0x80 { wr8(SELECTION + off, 0); }
+            for side in 0..2 { for slot in 0..6 { reset_unit(side, slot); } }
+            for i in 0..2 { wr8(SIDE_COMMANDS + i, 0); }
+            wr8(GUARD_TABLE, 0xFF);
+            wr8(GUARD_TABLE + 0x94, 0xFF);
+            wr32(ACTIVE_PILOT, unit_addr(1, 0) + 0x70);
+            wr16(unit_addr(0, 0) + 0x3C, 10); // dcp equals the damage below, so freeze is only resisted on a low roll
+            wr8(SELECTION, 1);                         // one action
+            wr8(action_addr(0, 0) + 0xA, 1);           // one target choice
+            wr8(action_addr(0, 0) + CHOICE_OFFSET, 1); // choice has targets
+            wr16(preview_addr(0, 0, 0, 0, 0), 1);      // target valid
+            wr16(preview_addr(0, 0, 0, 0, 0) + 2, hit);
+            wr16(preview_addr(0, 0, 0, 0, 0) + 6, direct);
+            wr16(preview_addr(0, 0, 0, 0, 0) + 4, 10);
+            wr16(preview_addr(0, 0, 0, 0, 0) + 8, 10);
+            wr8(ACTIVE_SIDE, 1);
+            wr8(ACTIVE_SIDE + 1, 0);
+        }
+        fn roll_and_read() -> u8 { unsafe { roll_battle_action_outcomes() }; outcome(0, 0, 0) }
+
+        #[test]
+        fn outcomes_skip_invalid_targets_and_empty_choices() {
+            let Some(_guard) = setup() else { return };
+            roll_arena(90, 20);
+            wr16(preview_addr(0, 0, 0, 0, 0), 0);
+            wr8(outcome_addr(), 0xEE);
+            script(&[r_roll(50), 0]);
+            assert_eq!(roll_and_read(), 0, "invalid target");
+            assert_eq!(unconsumed(), 2, "no random numbers are spent on invalid targets");
+            roll_arena(90, 20);
+            wr8(action_addr(0, 0) + 0xA, 0);
+            wr8(outcome_addr(), 0xEE);
+            assert_eq!(roll_and_read(), 0, "action without target choices");
+            roll_arena(90, 20);
+            wr8(action_addr(0, 0) + CHOICE_OFFSET, 0);
+            wr8(outcome_addr(), 0xEE);
+            assert_eq!(roll_and_read(), 0, "choice without targets");
+            roll_arena(90, 20);
+            wr8(SELECTION, 0);
+            wr8(outcome_addr(), 0xEE);
+            assert_eq!(roll_and_read(), 0xEE, "no selected actions leaves outcomes alone");
+        }
+        fn outcome_addr() -> u32 { SELECTION + 7 }
+
+        #[test]
+        fn outcome_is_a_miss_when_the_roll_is_zero_or_above_the_hit_rate() {
+            let Some(_guard) = setup() else { return };
+            roll_arena(90, 20);
+            script(&[r_roll(0), R_VARIANT_0]);
+            assert_eq!(roll_and_read(), 1, "roll 0");
+            roll_arena(90, 20);
+            script(&[r_roll(91), R_VARIANT_0]);
+            assert_eq!(roll_and_read(), 1, "roll above hit rate");
+            roll_arena(90, 20);
+            script(&[r_roll(90), R_NO_RESIST, R_VARIANT_0]);
+            assert_eq!(roll_and_read(), 3, "roll equal to hit rate hits");
+            assert_eq!(unconsumed(), 0);
+        }
+
+        #[test]
+        fn outcome_is_a_hit_or_a_direct_hit_by_the_direct_hit_rate() {
+            let Some(_guard) = setup() else { return };
+            roll_arena(90, 20);
+            script(&[r_roll(50), R_NO_RESIST, R_VARIANT_0]);
+            assert_eq!(roll_and_read(), 3, "roll*2 above the direct-hit rate is a plain hit");
+            roll_arena(90, 20);
+            script(&[r_roll(10), R_NO_RESIST, R_VARIANT_0]);
+            assert_eq!(roll_and_read(), 4, "roll*2 equal to the direct-hit rate is still a direct hit");
+            roll_arena(90, 20);
+            script(&[r_roll(11), R_NO_RESIST, R_VARIANT_0]);
+            assert_eq!(roll_and_read(), 3, "roll*2 just above the direct-hit rate is a plain hit");
+            roll_arena(90, 20);
+            script(&[r_roll(9), R_NO_RESIST, R_VARIANT_0]);
+            assert_eq!(roll_and_read(), 4, "roll*2 below the direct-hit rate is a direct hit");
+        }
+
+        #[test]
+        fn outcome_gets_a_random_variant_in_bits_three_and_four() {
+            let Some(_guard) = setup() else { return };
+            roll_arena(90, 20);
+            script(&[r_roll(50), R_NO_RESIST, R_VARIANT_2]);
+            assert_eq!(roll_and_read(), 3 | 16);
+            roll_arena(90, 20);
+            script(&[r_roll(0), R_VARIANT_2]);
+            assert_eq!(roll_and_read(), 1 | 16, "misses get a variant too");
+        }
+
+        #[test]
+        fn command_actions_always_hit_without_rolling_for_accuracy() {
+            let Some(_guard) = setup() else { return };
+            roll_arena(0, 0);
+            wr16(action_addr(0, 0), 1);
+            script(&[R_NO_RESIST, R_VARIANT_2, 12345]);
+            assert_eq!(roll_and_read(), 3 | 16);
+            assert_eq!(unconsumed(), 1, "only the variant roll is spent");
+        }
+
+        #[test]
+        fn only_the_protagonist_can_be_hit_while_command_0x21_is_active() {
+            let Some(_guard) = setup() else { return };
+            roll_arena(90, 20);
+            wr8(SIDE_COMMANDS, 0x21);
+            wr8(unit_addr(0, 0) + 0x70, 2);
+            script(&[R_VARIANT_0]);
+            assert_eq!(roll_and_read(), 1, "another pilot is missed without an accuracy roll");
+            assert_eq!(unconsumed(), 0);
+            roll_arena(90, 20);
+            wr8(SIDE_COMMANDS, 0x21);
+            wr8(unit_addr(0, 0) + 0x70, 1);
+            script(&[r_roll(50), R_NO_RESIST, R_VARIANT_0]);
+            assert_eq!(roll_and_read(), 3, "the protagonist can be hit");
+            roll_arena(90, 20);
+            wr8(SIDE_COMMANDS + 1, 0x21);
+            wr8(unit_addr(0, 0) + 0x70, 2);
+            script(&[r_roll(50), R_NO_RESIST, R_VARIANT_0]);
+            assert_eq!(roll_and_read(), 3, "the command only affects its own side");
+        }
+
+        #[test]
+        fn guard_command_0x20_blocks_one_hit_on_the_guarded_unit_and_clears_itself() {
+            let Some(_guard) = setup() else { return };
+            roll_arena(90, 20);
+            wr8(SIDE_COMMANDS, 0x20);
+            wr8(GUARD_TABLE, 0);
+            script(&[r_roll(50), R_VARIANT_0]);
+            assert_eq!(roll_and_read(), 5);
+            assert_eq!(rd8(SIDE_COMMANDS), 0, "the command is consumed");
+            roll_arena(90, 20);
+            wr8(SIDE_COMMANDS, 0x20);
+            wr8(GUARD_TABLE, 1);
+            script(&[r_roll(50), R_NO_RESIST, R_VARIANT_0]);
+            assert_eq!(roll_and_read(), 3, "a different unit is guarded");
+            assert_eq!(rd8(SIDE_COMMANDS), 0x20, "the command stays");
+            roll_arena(90, 20);
+            wr8(SIDE_COMMANDS, 0x20);
+            wr8(GUARD_TABLE, 0);
+            script(&[r_roll(91), R_VARIANT_0]);
+            assert_eq!(roll_and_read(), 1, "a miss does not use up the guard");
+            assert_eq!(rd8(SIDE_COMMANDS), 0x20);
+        }
+
+        #[test]
+        fn auxiliary_shield_effect_can_block_a_hit_when_the_target_has_ep() {
+            let Some(_guard) = setup() else { return };
+            let setup_shield = || {
+                roll_arena(90, 20);
+                give_aux_effect(0, 0, 0x15, 1);
+                wr16(unit_addr(0, 0) + 8, 2);
+            };
+            setup_shield();
+            script(&[r_roll(50), 0, R_VARIANT_0]);
+            assert_eq!(roll_and_read(), 2, "shield roll 0 blocks");
+            setup_shield();
+            script(&[r_roll(50), 0x3FFF, R_VARIANT_0]);
+            assert_eq!(roll_and_read(), 2, "the shield blocks for any shield roll below 0x4000");
+            setup_shield();
+            script(&[r_roll(50), 0x4000, R_NO_RESIST, R_VARIANT_0]);
+            assert_eq!(roll_and_read(), 3, "shield roll 1+ does not block");
+            setup_shield();
+            wr16(unit_addr(0, 0) + 8, 1);
+            script(&[r_roll(50), R_NO_RESIST, R_VARIANT_0]);
+            assert_eq!(roll_and_read(), 3, "with 1 EP the shield cannot trigger");
+            assert_eq!(unconsumed(), 0, "no shield roll is spent");
+        }
+
+        #[test]
+        fn pilot_ability_and_effect_bonuses_add_flags_to_hits() {
+            let Some(_guard) = setup() else { return };
+            // Attacker pilot ability 0x14 only applies to melee weapons (attribute bit 0x10) and
+            // gives a 3-in-10 chance of +0x80.
+            let weapon = 0x10u32;
+            roll_arena(90, 20);
+            give_ability(1, 0, 0x14);
+            wr32(action_addr(0, 0) + 4, weapon);
+            script(&[r_roll(50), R_NO_RESIST, 9830, R_VARIANT_0]); // 9830*10>>15 = 2
+            assert_eq!(roll_and_read(), 3 | 0x80);
+            roll_arena(90, 20);
+            give_ability(1, 0, 0x14);
+            wr32(action_addr(0, 0) + 4, weapon);
+            script(&[r_roll(50), R_NO_RESIST, 9831, R_VARIANT_0]); // 9831*10>>15 = 3
+            assert_eq!(roll_and_read(), 3);
+            roll_arena(90, 20);
+            give_ability(1, 0, 0x14);
+            wr32(action_addr(0, 0) + 4, 0x04);
+            script(&[r_roll(50), R_NO_RESIST, R_VARIANT_0]);
+            assert_eq!(roll_and_read(), 3, "a different weapon does not get the bonus roll");
+            assert_eq!(unconsumed(), 0);
+            // effect 31 on the active unit plus the 0x10 weapon attribute gives +0x20 on a 2-in-4 roll
+            roll_arena(90, 20);
+            add(1, 0, -1, 0, 0, 0, 31, 1, 0, 0);
+            wr32(action_addr(0, 0) + 4, 0x10);
+            script(&[r_roll(50), R_NO_RESIST, 0x4000, R_VARIANT_0]);
+            assert_eq!(roll_and_read(), 3 | 0x20);
+            roll_arena(90, 20);
+            add(1, 0, -1, 0, 0, 0, 31, 1, 0, 0);
+            wr32(action_addr(0, 0) + 4, 0x10);
+            script(&[r_roll(50), R_NO_RESIST, 0x3FFF, R_VARIANT_0]);
+            assert_eq!(roll_and_read(), 3);
+            roll_arena(90, 20);
+            add(1, 0, -1, 0, 0, 0, 31, 1, 0, 0);
+            wr32(action_addr(0, 0) + 4, 0);
+            script(&[r_roll(50), R_NO_RESIST, R_VARIANT_0]);
+            assert_eq!(roll_and_read(), 3, "the weapon attribute is required");
+            assert_eq!(unconsumed(), 0);
+        }
+
+        #[test]
+        fn hits_can_be_flagged_as_freeze_resisted_by_the_status_resistance_roll() {
+            let Some(_guard) = setup() else { return };
+            roll_arena(90, 20);
+            script(&[r_roll(50), 0, R_VARIANT_0]);
+            assert_eq!(roll_and_read(), 3 | 0x40, "a low resistance roll resists");
+            roll_arena(90, 20);
+            script(&[r_roll(9), 0, R_VARIANT_0]);
+            assert_eq!(roll_and_read(), 4 | 0x40, "direct hits can be resisted too");
+            roll_arena(90, 20);
+            wr16(unit_addr(0, 0) + 0x3C, 200); // much more DCP than damage
+            script(&[r_roll(50), 32767, R_VARIANT_0]);
+            assert_eq!(roll_and_read(), 3 | 0x40, "the chance is capped at 99, so even the top roll resists");
+            roll_arena(90, 20);
+            wr16(preview_addr(0, 0, 0, 0, 0) + 4, 30); // hit damage above the DCP: chance rolls under
+            script(&[r_roll(50), 32767, R_VARIANT_0]);
+            assert_eq!(roll_and_read(), 3 | 0x40, "negative dcp-damage wraps to a huge 16-bit chance, capped at 99");
+        }
+
+        #[test]
+        fn resistance_uses_the_damage_of_the_kind_of_hit_that_landed() {
+            let Some(_guard) = setup() else { return };
+            // hit damage 10 (equals DCP: chance 0), direct-hit damage 30 (above DCP: chance wraps and caps)
+            roll_arena(90, 20);
+            wr16(preview_addr(0, 0, 0, 0, 0) + 8, 30);
+            script(&[r_roll(50), R_NO_RESIST, R_VARIANT_0]);
+            assert_eq!(roll_and_read(), 3, "plain hit uses the hit damage");
+            roll_arena(90, 20);
+            wr16(preview_addr(0, 0, 0, 0, 0) + 8, 30);
+            script(&[r_roll(9), R_NO_RESIST, R_VARIANT_0]);
+            assert_eq!(roll_and_read(), 4 | 0x40, "direct hit uses the direct-hit damage");
+            roll_arena(90, 20);
+            wr16(unit_addr(0, 0) + 0x3C, 0);
+            script(&[r_roll(50), R_NO_RESIST, R_VARIANT_0]);
+            assert_eq!(roll_and_read(), 3 | 0x40, "the target's DCP is what is compared");
+        }
+
+        #[test]
+        fn command_actions_can_be_resisted_but_always_take_effect() {
+            let Some(_guard) = setup() else { return };
+            roll_arena(0, 0);
+            wr16(action_addr(0, 0), 1);
+            script(&[0, R_VARIANT_0]);
+            assert_eq!(roll_and_read(), 3 | 0x40);
+        }
+
+        #[test]
+        fn every_action_and_target_gets_its_own_outcome() {
+            let Some(_guard) = setup() else { return };
+            roll_arena(90, 20);
+            // second action: equipment slot 1, choice 2, hitting enemy unit 3
+            wr8(SELECTION, 2);
+            wr8(SELECTION + 1, 0);
+            wr8(SELECTION + 2, 1);
+            wr8(SELECTION + 4, 0);
+            wr8(SELECTION + 5, 2);
+            wr8(action_addr(1, 1) + 0xA, 3);
+            wr8(action_addr(1, 1) + CHOICE_OFFSET + 2 * CHOICE_STRIDE, 1);
+            wr16(preview_addr(1, 1, 2, 1, 3), 1);
+            wr16(preview_addr(1, 1, 2, 1, 3) + 2, 90);
+            wr16(preview_addr(1, 1, 2, 1, 3) + 6, 20);
+            script(&[r_roll(50), R_NO_RESIST, R_VARIANT_0, r_roll(95), R_VARIANT_0]);
+            unsafe { roll_battle_action_outcomes() };
+            assert_eq!(outcome(0, 0, 0), 3);
+            assert_eq!(outcome(1, 1, 3), 1);
+            assert_eq!(outcome(0, 1, 3), 0);
+            assert_eq!(outcome(1, 0, 0), 0);
+            assert_eq!(unconsumed(), 0);
+        }
+
+        // ================== FindActiveBattleAuxiliaryPilotEffectValue ==================
+
+        /// Gives a unit an active auxiliary pilot effect (effect 23) and one effect kind/value pair.
+        fn give_aux_effect(side: u32, slot: u32, kind: u8, value: i16) {
+            add(side as i32, slot as i32, -1, 0, 0, 0, 23, 1, 0, 0);
+            wr8(unit_addr(side, slot) + 0xBA, kind);
+            wr16(unit_addr(side, slot) + 0xC4, value as u16);
+        }
+
+        #[test]
+        fn auxiliary_effect_values_need_an_active_auxiliary_pilot() {
+            let Some(_guard) = setup() else { return };
+            reset_unit(0, 0);
+            wr8(unit_addr(0, 0) + 0xBA, 7);
+            wr16(unit_addr(0, 0) + 0xC4, 30);
+            assert_eq!(unsafe { find_active_auxiliary_effect_value(0, 0, 7) }, 0, "no auxiliary pilot effect");
+            add(0, 0, -1, 0, 0, 0, 23, 1, 0, 0);
+            assert_eq!(unsafe { find_active_auxiliary_effect_value(0, 0, 7) }, 30);
+            assert_eq!(unsafe { find_active_auxiliary_effect_value(0, 0, 8) }, 0, "unknown kind");
+        }
+
+        #[test]
+        fn auxiliary_effect_values_search_all_ten_slots_and_report_zero_as_one() {
+            let Some(_guard) = setup() else { return };
+            reset_unit(1, 2);
+            add(1, 2, -1, 0, 0, 0, 23, 1, 0, 0);
+            for i in 0..10u32 {
+                wr8(unit_addr(1, 2) + 0xBA + i, 100 + i as u8);
+                wr16(unit_addr(1, 2) + 0xC4 + i * 2, (i as u16 + 1) * 10);
+            }
+            for i in 0..10 {
+                assert_eq!(unsafe { find_active_auxiliary_effect_value(1, 2, 100 + i) }, (i + 1) * 10, "slot {i}");
+            }
+            assert_eq!(unsafe { find_active_auxiliary_effect_value(1, 2, 110) }, 0);
+            wr16(unit_addr(1, 2) + 0xC4 + 4, 0);
+            assert_eq!(unsafe { find_active_auxiliary_effect_value(1, 2, 102) }, 1, "a stored zero reports 1");
+            wr16(unit_addr(1, 2) + 0xC4 + 6, (-5i16) as u16);
+            assert_eq!(unsafe { find_active_auxiliary_effect_value(1, 2, 103) }, -5, "negative values are kept");
+            wr8(unit_addr(1, 2) + 0xBA, 0);
+            wr8(unit_addr(1, 2) + 0xBB, 0);
+            assert_eq!(unsafe { find_active_auxiliary_effect_value(1, 2, 0) }, 10, "kind 0 matches the first slot, whose value is 10");
+        }
     }
 }

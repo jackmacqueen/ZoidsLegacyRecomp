@@ -225,7 +225,33 @@ s32 CompareStrings(uintptr_t left_addr, uintptr_t right_addr) {
 /* Deterministic 15-bit GBA LCG matching the IWRAM RNG routine at 0x03000930 / 0x080005AC */
 static u32 g_rng_state = 0x12345678u;
 
+/* Test hook: while a script is loaded, the RNG returns its values in order. */
+#define RNG_SCRIPT_CAPACITY 64
+static s32 g_rng_script[RNG_SCRIPT_CAPACITY];
+static u32 g_rng_script_len = 0;
+static u32 g_rng_script_pos = 0;
+
+void native_test_set_rng_script(const s32 *values, u32 count) {
+    u32 i;
+    if (count > RNG_SCRIPT_CAPACITY) {
+        count = RNG_SCRIPT_CAPACITY;
+    }
+    for (i = 0; i < count; i++) {
+        g_rng_script[i] = values[i];
+    }
+    g_rng_script_len = count;
+    g_rng_script_pos = 0;
+}
+
+/* Number of scripted values not yet consumed. */
+u32 native_test_rng_script_remaining(void) {
+    return g_rng_script_len - g_rng_script_pos;
+}
+
 static s32 native_iwram_rng_step(void) {
+    if (g_rng_script_pos < g_rng_script_len) {
+        return g_rng_script[g_rng_script_pos++];
+    }
     g_rng_state = g_rng_state * 0x41C64E6Du + 0x00006073u;
     return (s32)((g_rng_state >> 16) & 0x7FFFu);
 }
