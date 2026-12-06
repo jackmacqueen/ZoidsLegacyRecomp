@@ -780,4 +780,723 @@ mod tests {
             );
         }
     }
+
+    /// Direct FFI tests for battle logic that is compiled from the decomp C (no shim).
+    /// They poke GBA memory (fixed-address mmaps) and call the real functions by ROM alias.
+    mod battle_c {
+        use super::*;
+
+        const BATTLE_STATE: u32 = 0x0203_4B4C;
+        const SIDE_STRIDE: u32 = 0x1380;
+        const UNIT_STRIDE: u32 = 0x270;
+        const EFFECTS_OFFSET: u32 = 0xE4;
+        const EFFECT_STRIDE: u32 = 12;
+        const CURSOR_OFFSET: u32 = 0x266;
+        const SLOT_MASK_TABLE: u32 = BATTLE_STATE + 0xA1DC;
+        const STATUS_STATE_BYTE: u32 = 0x0203_055C + 2;
+        const TURN_ORDER_ENTRIES: u32 = 0x0203_725F;
+        const CAMERA_MODE: u32 = 0x0203_2EF9;
+        const CAMERA_TARGET: u32 = 0x0203_2EFC;
+        const CAMERA_SIDE: u32 = 0x0203_2F60;
+        const CAMERA_UNIT: u32 = 0x0203_2F61;
+        const CAMERA_DONE: u32 = 0x0203_2F62;
+        const PERSPECTIVE_CAMERA: u32 = 0x0300_33C4;
+        const UNIT_SPRITES: u32 = 0x0203_2E8C;
+        const GAUGE_SPRITES: u32 = 0x0203_2EBC;
+        const MOTION_STATES: u32 = 0x0203_2EEC;
+        const WORLD_POSITIONS_ROM: u32 = 0x087A_2790;
+        const AUX_PILOT_DEFAULTS_ROM: u32 = 0x087B_77BC;
+
+        // Effect kinds (battle.h BattleEffectKind).
+        const HP_RECOVERY: u16 = 1;
+        const MAX_HP: u16 = 2;
+        const EP_RECOVERY: u16 = 4;
+        const MAX_EP: u16 = 5;
+        const SPEED: u16 = 7;
+        const MOBILITY: u16 = 8;
+        const DEFENSE: u16 = 9;
+        const ARMOR_RATE: u16 = 10;
+        const HIT_RATE: u16 = 16;
+        const SENSOR_OVERRIDE: u16 = 0x14;
+        const ANTI_AIR: u16 = 22;
+        const PILOT_INACTIVE: u16 = 24;
+        const FREEZE: u16 = 25;
+        const CONFUSION: u16 = 27;
+
+        #[repr(C)]
+        #[derive(Clone, Copy)]
+        struct EquipmentEffectCommand {
+            pad00: [u8; 2],
+            flags: u16,
+            attributes: u32,
+            pad08: [u8; 2],
+            value: i16,
+            secondary_value: i16,
+            duration: i16,
+            ep_cost: i16,
+        }
+
+        unsafe extern "C" {
+            #[link_name = "func_080BE65C"]
+            fn add_battle_effect(
+                side: i32, slot: i32, equipment: i32, flags: i32, condition: i32,
+                source: i32, kind: i32, value: i32, duration: i32, ep_cost: i32,
+            ) -> i32;
+            #[link_name = "func_080BEE04"]
+            fn apply_battle_equipment_effects(
+                command: *const EquipmentEffectCommand, side: i32, slot: i32, equipment: i32, passive: i32,
+            );
+            #[link_name = "func_080C02B4"]
+            fn remove_battle_unit_from_turn_order(side: u8, slot: u8);
+            #[link_name = "func_080BB224"]
+            fn start_battle_camera_transition(mode: u8, side: u8, unit: u8, immediate: u8);
+            #[link_name = "func_080BAC54"]
+            fn create_battle_unit_sprites();
+            #[link_name = "func_080BAF2C"]
+            fn configure_battle_unit_sprites(
+                zoid: u8, palette: u8, size_class: u8, side: u8, unit: u8, x_offset: i32, z_offset: i32,
+            );
+            #[link_name = "func_080BB0B0"]
+            fn update_battle_unit_sprite_motion();
+            #[link_name = "func_08094330"]
+            fn clear_sprite_pools();
+        }
+
+        // ---- raw GBA memory access (all regions are mapped at their real addresses) ----
+        fn rd8(a: u32) -> u8 { unsafe { (a as usize as *const u8).read_volatile() } }
+        fn rd16(a: u32) -> u16 { unsafe { (a as usize as *const u16).read_unaligned() } }
+        fn rd32(a: u32) -> u32 { unsafe { (a as usize as *const u32).read_unaligned() } }
+        fn rds32(a: u32) -> i32 { rd32(a) as i32 }
+        fn wr8(a: u32, v: u8) { unsafe { (a as usize as *mut u8).write_volatile(v) } }
+        fn wr16(a: u32, v: u16) { unsafe { (a as usize as *mut u16).write_unaligned(v) } }
+        fn wr32(a: u32, v: u32) { unsafe { (a as usize as *mut u32).write_unaligned(v) } }
+
+        fn setup() -> Option<std::sync::MutexGuard<'static, ()>> {
+            let guard = ENGINE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            init_at_idle();
+            if !is_rom_loaded() {
+                return None;
+            }
+            Some(guard)
+        }
+
+        // ---- battle unit / effect helpers ----
+        fn unit_addr(side: u32, slot: u32) -> u32 { BATTLE_STATE + side * SIDE_STRIDE + slot * UNIT_STRIDE }
+        fn effect_addr(side: u32, slot: u32, i: u32) -> u32 {
+            unit_addr(side, slot) + EFFECTS_OFFSET + i * EFFECT_STRIDE
+        }
+        fn kind_flags(side: u32, slot: u32, i: u32) -> u16 { rd16(effect_addr(side, slot, i) + 4) }
+        fn effect_value(side: u32, slot: u32, i: u32) -> i16 { rd16(effect_addr(side, slot, i) + 6) as i16 }
+        fn effect_lifetime(side: u32, slot: u32, i: u32) -> u16 { rd16(effect_addr(side, slot, i) + 8) }
+        fn effect_condition(side: u32, slot: u32, i: u32) -> u32 { rd32(effect_addr(side, slot, i)) }
+        fn cursor(side: u32, slot: u32) -> u16 { rd16(unit_addr(side, slot) + CURSOR_OFFSET) }
+        fn slot_mask_addr(side: u32, slot: u32) -> u32 { SLOT_MASK_TABLE + side * 0x18 + slot * 4 }
+
+        fn reset_unit(side: u32, slot: u32) {
+            for off in 0..UNIT_STRIDE {
+                wr8(unit_addr(side, slot) + off, 0);
+            }
+            wr32(slot_mask_addr(side, slot), 0);
+            wr8(STATUS_STATE_BYTE, 0);
+        }
+
+        /// Non-empty effect slots as (index, kind_flags).
+        fn active_effects(side: u32, slot: u32) -> Vec<(u32, u16)> {
+            (0..32)
+                .map(|i| (i, kind_flags(side, slot, i)))
+                .filter(|&(_, k)| k != 0)
+                .collect()
+        }
+
+        #[allow(clippy::too_many_arguments)]
+        fn add(
+            side: i32, slot: i32, equip: i32, flags: i32, cond: i32,
+            source: i32, kind: i32, value: i32, dur: i32, cost: i32,
+        ) -> i32 {
+            unsafe { add_battle_effect(side, slot, equip, flags, cond, source, kind, value, dur, cost) }
+        }
+
+        /// Simple add on side 0 / slot 0 with no equipment slot, flags 0.
+        fn add_basic(kind: u16, value: i32) -> i32 {
+            add(0, 0, -1, 0, 0, 0, kind as i32, value, 0, 0)
+        }
+
+        // =============================== AddBattleEffect ===============================
+
+        #[test]
+        fn add_battle_effect_records_all_fields() {
+            let Some(_guard) = setup() else { return };
+            reset_unit(0, 0);
+            assert_eq!(add(0, 0, -1, 0, 0, 0, SPEED as i32, 5, 3, 0), 1);
+            // Equipment slot -1 contributes 0xF00; duration is stored as the lifetime value.
+            assert_eq!(kind_flags(0, 0, 0), 0x0F00 | SPEED);
+            assert_eq!(effect_value(0, 0, 0), 5);
+            assert_eq!(effect_lifetime(0, 0, 0), 3);
+            assert_eq!(effect_condition(0, 0, 0), 0);
+            assert_eq!(cursor(0, 0), 1, "allocation cursor advances once per added effect");
+            assert_eq!(active_effects(0, 0).len(), 1);
+        }
+
+        #[test]
+        fn add_battle_effect_equipment_slot_and_source_bits() {
+            let Some(_guard) = setup() else { return };
+            reset_unit(1, 3);
+            assert_eq!(add(1, 3, 2, 0, 0, 1, SPEED as i32, 1, 0, 0), 1);
+            assert_eq!(kind_flags(1, 3, 0), 0x0200 | 0x0080 | SPEED);
+            // Another unit must be untouched.
+            assert!(active_effects(0, 0).is_empty());
+        }
+
+        #[test]
+        fn add_battle_effect_lifetime_classes() {
+            let Some(_guard) = setup() else { return };
+            // (effect_flags, kind bits added, expected lifetime value) with duration 11, ep cost 4.
+            let cases: [(i32, u16, u16); 7] = [
+                (0x00, 0x0000, 11),
+                (0x02, 0x0000, 0),
+                (0x08, 0x2000, 11),
+                (0x10, 0x4000, 4),
+                (0x18, 0x6000, 0),
+                (0x20, 0x8000, 0),
+                (0x28, 0xA000, (-4i16) as u16),
+            ];
+            for (flags, bits, lifetime) in cases {
+                reset_unit(0, 0);
+                assert_eq!(add(0, 0, 0, flags, 0, 0, SPEED as i32, 7, 11, 4), 1, "flags {flags:#x}");
+                assert_eq!(kind_flags(0, 0, 0), bits | SPEED, "kind bits for flags {flags:#x}");
+                assert_eq!(effect_value(0, 0, 0), 7, "value for flags {flags:#x}");
+                assert_eq!(effect_lifetime(0, 0, 0), lifetime, "lifetime for flags {flags:#x}");
+            }
+        }
+
+        #[test]
+        fn add_battle_effect_blocked_by_slot_mask_for_class_0x18() {
+            let Some(_guard) = setup() else { return };
+            reset_unit(0, 0);
+            wr32(slot_mask_addr(0, 0), 1 << 0); // allocation slot 0 already holds a class-0x18 effect
+            assert_eq!(add(0, 0, 0, 0x18, 0, 0, SPEED as i32, 7, 0, 0), 0);
+            assert!(active_effects(0, 0).is_empty());
+            assert_eq!(cursor(0, 0), 0, "a rejected add must not advance the cursor");
+        }
+
+        #[test]
+        fn add_battle_effect_condition_flags_only_kept_when_flag_bit0_set() {
+            let Some(_guard) = setup() else { return };
+            reset_unit(0, 0);
+            assert_eq!(add(0, 0, 0, 0, 0x1234, 0, SPEED as i32, 1, 0, 0), 1);
+            assert_eq!(effect_condition(0, 0, 0), 0);
+            reset_unit(0, 0);
+            assert_eq!(add(0, 0, 0, 1, 0x1234, 0, SPEED as i32, 1, 0, 0), 1);
+            assert_eq!(effect_condition(0, 0, 0), 0x1234);
+        }
+
+        #[test]
+        fn add_battle_effect_unique_kinds_cannot_stack() {
+            let Some(_guard) = setup() else { return };
+            // 0x15..=0x1C and 0x23 are unique; 0x1D and 0x14 are not in the unique set.
+            for kind in [0x15u16, 0x1A, 0x1C, 0x23] {
+                reset_unit(0, 0);
+                assert_eq!(add_basic(kind, 1), 1, "first {kind:#x}");
+                assert_eq!(add_basic(kind, 1), 0, "second {kind:#x} must be rejected");
+                assert_eq!(active_effects(0, 0).len(), 1, "kind {kind:#x}");
+            }
+            reset_unit(0, 0);
+            assert_eq!(add_basic(0x1D, 1), 1);
+            assert_eq!(add_basic(0x1D, 1), 1);
+            assert_eq!(active_effects(0, 0).len(), 2);
+        }
+
+        #[test]
+        fn add_battle_effect_sensor_override_replaces_only_weaker() {
+            let Some(_guard) = setup() else { return };
+            reset_unit(0, 0);
+            assert_eq!(add_basic(SENSOR_OVERRIDE, 10), 1);
+            assert_eq!(add_basic(SENSOR_OVERRIDE, 5), 0, "weaker override rejected");
+            assert_eq!(add_basic(SENSOR_OVERRIDE, 10), 0, "equal override rejected");
+            assert_eq!(active_effects(0, 0), vec![(0, 0x0F00 | SENSOR_OVERRIDE)]);
+            assert_eq!(add_basic(SENSOR_OVERRIDE, 20), 1, "stronger override replaces the old one");
+            assert_eq!(kind_flags(0, 0, 0), 0, "old override slot is cleared");
+            assert_eq!(active_effects(0, 0), vec![(1, 0x0F00 | SENSOR_OVERRIDE)]);
+            assert_eq!(effect_value(0, 0, 1), 20);
+        }
+
+        #[test]
+        fn add_battle_effect_sensor_override_doubles_in_state_0xb() {
+            let Some(_guard) = setup() else { return };
+            reset_unit(0, 0);
+            assert_eq!(add(0, 0, -1, 1, 0x800, 0, SENSOR_OVERRIDE as i32, 10, 0, 0), 1);
+            assert_eq!(effect_value(0, 0, 0), 10, "no doubling outside status state 0xB");
+            reset_unit(0, 0);
+            wr8(STATUS_STATE_BYTE, 0xB);
+            assert_eq!(add(0, 0, -1, 1, 0x800, 0, SENSOR_OVERRIDE as i32, 10, 0, 0), 1);
+            assert_eq!(effect_value(0, 0, 0), 20);
+            reset_unit(0, 0);
+            wr8(STATUS_STATE_BYTE, 0xB);
+            assert_eq!(add(0, 0, -1, 1, 0, 0, SENSOR_OVERRIDE as i32, 10, 0, 0), 1);
+            assert_eq!(effect_value(0, 0, 0), 10, "needs condition bit 0x800 as well");
+            wr8(STATUS_STATE_BYTE, 0);
+        }
+
+        #[test]
+        fn add_battle_effect_allocates_first_free_slot_from_cursor() {
+            let Some(_guard) = setup() else { return };
+            reset_unit(0, 0);
+            wr16(effect_addr(0, 0, 0) + 4, 0x0F07);
+            wr16(effect_addr(0, 0, 1) + 4, 0x0F08);
+            assert_eq!(add_basic(DEFENSE, 3), 1);
+            assert_eq!(kind_flags(0, 0, 2), 0x0F00 | DEFENSE, "skips the two occupied slots");
+            assert_eq!(kind_flags(0, 0, 0), 0x0F07, "existing effects are untouched");
+            assert_eq!(kind_flags(0, 0, 1), 0x0F08);
+        }
+
+        // ========================== ApplyBattleEquipmentEffects ==========================
+
+        fn command(attributes: u32, flags: u16, value: i16, secondary: i16, duration: i16, cost: i16) -> EquipmentEffectCommand {
+            EquipmentEffectCommand {
+                pad00: [0; 2], flags, attributes, pad08: [0; 2],
+                value, secondary_value: secondary, duration, ep_cost: cost,
+            }
+        }
+
+        fn apply(cmd: &EquipmentEffectCommand, side: i32, slot: i32, equip: i32, passive: i32) {
+            unsafe { apply_battle_equipment_effects(cmd, side, slot, equip, passive) }
+        }
+
+        #[test]
+        fn equipment_effect_single_stat_effects_map_ids_to_kinds() {
+            let Some(_guard) = setup() else { return };
+            // (equipment effect id, resulting battle effect kind)
+            let cases: [(u32, u16); 9] = [
+                (1, DEFENSE), (3, SPEED), (4, MOBILITY), (6, 11), (7, HIT_RATE),
+                (10, 6), (11, 14), (12, 17), (13, MAX_HP),
+            ];
+            for (id, kind) in cases {
+                reset_unit(0, 0);
+                apply(&command(id, 1, 9, 0, 5, 0), 0, 0, 2, 0);
+                assert_eq!(
+                    active_effects(0, 0),
+                    vec![(0, 0x0200 | kind)],
+                    "effect id {id}"
+                );
+                assert_eq!(effect_value(0, 0, 0), 9, "effect id {id}");
+                assert_eq!(effect_lifetime(0, 0, 0), 5, "effect id {id}");
+                assert_eq!(effect_condition(0, 0, 0), id, "condition flags carry the command attributes");
+            }
+        }
+
+        #[test]
+        fn equipment_effect_passive_flag_sets_bit_0x1000() {
+            let Some(_guard) = setup() else { return };
+            reset_unit(0, 0);
+            apply(&command(3, 1, 4, 0, 0, 0), 0, 0, 2, 1);
+            assert_eq!(active_effects(0, 0), vec![(0, 0x1000 | 0x0200 | SPEED)]);
+        }
+
+        #[test]
+        fn equipment_effect_pair_ids_add_both_effects() {
+            let Some(_guard) = setup() else { return };
+            let cases: [(u32, u16, u16); 4] = [
+                (2, DEFENSE, ARMOR_RATE),
+                (5, SPEED, MOBILITY),
+                (8, 11, HIT_RATE),
+                (15, MAX_HP, MAX_EP),
+            ];
+            for (id, first, second) in cases {
+                reset_unit(0, 0);
+                apply(&command(id, 1, 7, -3, 2, 0), 0, 0, 1, 0);
+                assert_eq!(
+                    active_effects(0, 0),
+                    vec![(0, 0x0100 | first), (1, 0x0100 | second)],
+                    "effect id {id}"
+                );
+                assert_eq!(effect_value(0, 0, 0), 7, "primary value, id {id}");
+                assert_eq!(effect_value(0, 0, 1), -3, "secondary value, id {id}");
+            }
+        }
+
+        #[test]
+        fn equipment_effect_hit_rate_penalty_negates_value() {
+            let Some(_guard) = setup() else { return };
+            reset_unit(0, 0);
+            apply(&command(9, 1, 12, 0, 0, 0), 0, 0, 0, 0);
+            assert_eq!(active_effects(0, 0), vec![(0, HIT_RATE)]);
+            assert_eq!(effect_value(0, 0, 0), -12);
+        }
+
+        #[test]
+        fn equipment_effect_fixed_kind_ids_ignore_passive_bit() {
+            let Some(_guard) = setup() else { return };
+            // (effect id, kind): sensor override, energy shield, id 21 -> extra turns.
+            for (id, kind) in [(19u32, 0x14u16), (20, 0x15), (21, 0x1C)] {
+                reset_unit(0, 0);
+                apply(&command(id, 1, 1, 0, 0, 0), 0, 0, 2, 1);
+                assert_eq!(active_effects(0, 0), vec![(0, 0x0200 | kind)], "effect id {id}");
+            }
+        }
+
+        #[test]
+        fn equipment_effect_unknown_id_adds_nothing() {
+            let Some(_guard) = setup() else { return };
+            reset_unit(0, 0);
+            apply(&command(99, 1, 1, 0, 0, 0), 0, 0, 0, 0);
+            apply(&command(0, 1, 1, 0, 0, 0), 0, 0, 0, 0);
+            assert!(active_effects(0, 0).is_empty());
+        }
+
+        #[test]
+        fn equipment_effect_anti_air_flag_adds_extra_effect() {
+            let Some(_guard) = setup() else { return };
+            reset_unit(0, 0);
+            apply(&command(0x1000 | 3, 1, 6, 0, 0, 0), 0, 0, 0, 0);
+            assert_eq!(active_effects(0, 0), vec![(0, SPEED), (1, ANTI_AIR)]);
+            assert_eq!(effect_value(0, 0, 1), 6);
+        }
+
+        #[test]
+        fn equipment_effect_hp_recovery_heals_and_clamps() {
+            let Some(_guard) = setup() else { return };
+            let unit = unit_addr(0, 0);
+            reset_unit(0, 0);
+            wr16(unit + 6, 10); // hp
+            wr16(unit + 0x3A, 50); // max_hp
+            apply(&command(16, 1, 15, 0, 0, 0), 0, 0, 0, 0);
+            assert_eq!(rd16(unit + 6), 25);
+            apply(&command(16, 1, 100, 0, 0, 0), 0, 0, 0, 0);
+            assert_eq!(rd16(unit + 6), 50, "clamped to max_hp");
+            assert!(active_effects(0, 0).is_empty(), "instant heal adds no persistent effect");
+            // Flag bit 1 turns the heal into a (regen-style) persistent effect instead.
+            wr16(unit + 6, 10);
+            apply(&command(16, 3, 15, 0, 0, 0), 0, 0, 0, 0);
+            assert_eq!(rd16(unit + 6), 10);
+            assert_eq!(active_effects(0, 0).len(), 1);
+            assert_eq!(kind_flags(0, 0, 0) & 0x7F, HP_RECOVERY);
+        }
+
+        #[test]
+        fn equipment_effect_ep_recovery_restores_and_clamps() {
+            let Some(_guard) = setup() else { return };
+            let unit = unit_addr(0, 0);
+            reset_unit(0, 0);
+            wr16(unit + 8, 5); // ep
+            wr16(unit + 0x3E, 20); // max_ep
+            apply(&command(17, 1, 9, 0, 0, 0), 0, 0, 0, 0);
+            assert_eq!(rd16(unit + 8), 14);
+            apply(&command(17, 1, 50, 0, 0, 0), 0, 0, 0, 0);
+            assert_eq!(rd16(unit + 8), 20);
+            assert!(active_effects(0, 0).is_empty());
+            wr16(unit + 8, 5);
+            apply(&command(17, 3, 9, 0, 0, 0), 0, 0, 0, 0);
+            assert_eq!(rd16(unit + 8), 5);
+            assert_eq!(kind_flags(0, 0, 0) & 0x7F, EP_RECOVERY);
+        }
+
+        #[test]
+        fn equipment_effect_hp_and_ep_recovery() {
+            let Some(_guard) = setup() else { return };
+            let unit = unit_addr(0, 0);
+            reset_unit(0, 0);
+            wr16(unit + 6, 10);
+            wr16(unit + 0x3A, 30);
+            wr16(unit + 8, 4);
+            wr16(unit + 0x3E, 8);
+            apply(&command(18, 1, 5, 100, 0, 0), 0, 0, 0, 0);
+            assert_eq!(rd16(unit + 6), 15);
+            assert_eq!(rd16(unit + 8), 8, "ep clamped to max_ep");
+            assert!(active_effects(0, 0).is_empty());
+            apply(&command(18, 3, 5, 6, 0, 0), 0, 0, 0, 0);
+            assert_eq!(
+                active_effects(0, 0).iter().map(|&(_, k)| k & 0x7F).collect::<Vec<_>>(),
+                vec![HP_RECOVERY, EP_RECOVERY]
+            );
+            assert_eq!(effect_value(0, 0, 1), 6);
+        }
+
+        #[test]
+        fn equipment_effect_attack_side_effects() {
+            let Some(_guard) = setup() else { return };
+            // flags bit 0 clear selects attack-side effects (no equipment slot: -1 -> 0xF00,
+            // lifetime class 0x18 -> 0x6000 for the status effects).
+            reset_unit(0, 0);
+            apply(&command(0x800, 0, 0, 0, 0, 0), 0, 0, 0, 0);
+            assert_eq!(active_effects(0, 0), vec![(0, 0x6F00 | PILOT_INACTIVE)]);
+
+            reset_unit(0, 0);
+            apply(&command(0x2000, 0, 0, 0, 0, 0), 0, 0, 0, 0);
+            assert_eq!(active_effects(0, 0), vec![(0, 0x6F00 | CONFUSION)]);
+
+            reset_unit(0, 0);
+            apply(&command(0x400, 0, 100, 0, 0, 0), 0, 0, 0, 0);
+            assert_eq!(active_effects(0, 0), vec![(0, 0x0F00 | DEFENSE)]);
+            assert_eq!(effect_value(0, 0, 0), -10, "defense damage is value / 10, negated");
+        }
+
+        #[test]
+        fn equipment_effect_freeze_applies_and_removes_unit_from_turn_order() {
+            let Some(_guard) = setup() else { return };
+            for i in 0..72 {
+                wr8(TURN_ORDER_ENTRIES + i, 0xFF);
+            }
+            wr8(TURN_ORDER_ENTRIES, 1);
+            wr8(TURN_ORDER_ENTRIES + 1, 2);
+            wr8(TURN_ORDER_ENTRIES + 2, 0);
+            wr8(TURN_ORDER_ENTRIES + 3, 4);
+            reset_unit(1, 2);
+            apply(&command(0x1000, 0, 0, 0, 0, 0), 1, 2, 0, 0);
+            assert_eq!(active_effects(1, 2), vec![(0, 0x6F00 | FREEZE)]);
+            assert_eq!((rd8(TURN_ORDER_ENTRIES), rd8(TURN_ORDER_ENTRIES + 1)), (0xFF, 0xFF));
+            assert_eq!((rd8(TURN_ORDER_ENTRIES + 2), rd8(TURN_ORDER_ENTRIES + 3)), (0, 4), "other units stay");
+        }
+
+        #[test]
+        fn equipment_effect_special_freeze_respects_unit_flag_0x40() {
+            let Some(_guard) = setup() else { return };
+            reset_unit(0, 0);
+            apply(&command(0x4000, 0, 0, 0, 0, 0), 0, 0, 0, 0);
+            assert_eq!(active_effects(0, 0), vec![(0, 0x6F00 | FREEZE)]);
+            reset_unit(0, 0);
+            wr16(unit_addr(0, 0) + 4, 0x40);
+            apply(&command(0x4000, 0, 0, 0, 0, 0), 0, 0, 0, 0);
+            assert!(active_effects(0, 0).is_empty(), "units with flag 0x40 resist");
+        }
+
+        #[test]
+        fn equipment_effect_auxiliary_pilot_is_loaded_once() {
+            let Some(_guard) = setup() else { return };
+            let unit = unit_addr(0, 0);
+            reset_unit(0, 0);
+            apply(&command(22, 1, 0, 0, 0, 0), 0, 0, 0, 0);
+            assert_eq!(rd8(unit + 0xA1), 6);
+            assert_eq!(rd8(unit + 0xB0), 6);
+            assert_eq!(rd8(unit + 0xD8), rd8(AUX_PILOT_DEFAULTS_ROM));
+            assert_eq!(rd16(unit + 0xDA), rd16(AUX_PILOT_DEFAULTS_ROM + 2));
+            assert_eq!(rd16(unit + 0xE2), rd16(AUX_PILOT_DEFAULTS_ROM + 10));
+            // A second application must not reload (id already set).
+            wr8(unit + 0xD8, 0x55);
+            apply(&command(22, 1, 0, 0, 0, 0), 0, 0, 0, 0);
+            assert_eq!(rd8(unit + 0xD8), 0x55);
+        }
+
+        // ======================== RemoveBattleUnitFromTurnOrder ========================
+
+        #[test]
+        fn remove_battle_unit_from_turn_order_clears_matching_entries_only() {
+            let Some(_guard) = setup() else { return };
+            for i in 0..72 {
+                wr8(TURN_ORDER_ENTRIES + i, 0xFF);
+            }
+            let entries: [(u8, u8); 4] = [(0, 1), (1, 2), (0, 1), (1, 1)];
+            for (i, (side, slot)) in entries.iter().enumerate() {
+                wr8(TURN_ORDER_ENTRIES + i as u32 * 2, *side);
+                wr8(TURN_ORDER_ENTRIES + i as u32 * 2 + 1, *slot);
+            }
+            // Last of the 36 entries is also checked (loop bound).
+            wr8(TURN_ORDER_ENTRIES + 70, 0);
+            wr8(TURN_ORDER_ENTRIES + 71, 1);
+            unsafe { remove_battle_unit_from_turn_order(0, 1) };
+            let read = |i: u32| (rd8(TURN_ORDER_ENTRIES + i * 2), rd8(TURN_ORDER_ENTRIES + i * 2 + 1));
+            assert_eq!(read(0), (0xFF, 0xFF));
+            assert_eq!(read(1), (1, 2));
+            assert_eq!(read(2), (0xFF, 0xFF));
+            assert_eq!(read(3), (1, 1));
+            assert_eq!(read(35), (0xFF, 0xFF));
+        }
+
+        // ========================== StartBattleCameraTransition ==========================
+
+        fn camera_target() -> (i32, i32, i32, u16, u16, u16) {
+            (
+                rds32(CAMERA_TARGET), rds32(CAMERA_TARGET + 4), rds32(CAMERA_TARGET + 8),
+                rd16(CAMERA_TARGET + 12), rd16(CAMERA_TARGET + 14), rd16(CAMERA_TARGET + 16),
+            )
+        }
+
+        fn rom_position(index: u32) -> [i32; 3] {
+            let a = WORLD_POSITIONS_ROM + index * 12;
+            [rds32(a), rds32(a + 4), rds32(a + 8)]
+        }
+
+        fn start_camera(mode: u8, side: u8, unit: u8, immediate: u8) {
+            unsafe { start_battle_camera_transition(mode, side, unit, immediate) }
+        }
+
+        #[test]
+        fn battle_camera_fixed_modes() {
+            let Some(_guard) = setup() else { return };
+            // (mode, side, expected world_x, world_z, depth, pitch)
+            let cases: [(u8, u8, i32, i32, i32, u16); 12] = [
+                (1, 0, -0xD000, 0x20000, 0x8000, 4),
+                (8, 0, 0, 0x20000, 0x8000, 4),
+                (2, 0, 0xD000, 0, 0x8000, 0x20),
+                (2, 1, -0xD000, 0, 0x8000, 0x20),
+                (3, 0, 0xB000, 0, 0x8000, 0x20),
+                (3, 1, -0xF000, 0, 0x8000, 0x20),
+                (4, 0, 0xC000, 0, 0x8000, 0x20),
+                (4, 1, -0x10000, 0, 0x8000, 0x20),
+                (0, 0, 0, 0, 0x8000, 0x20),
+                (6, 0, 0, 0, 0x8000, 0x20),
+                (0, 1, 0, 0, 0x8000, 0x20),
+                (6, 1, 0, 0, 0x8000, 0x20),
+            ];
+            for (mode, side, x, z, depth, pitch) in cases {
+                // Pre-dirty the target so every field must be written.
+                for off in 0..20 {
+                    wr8(CAMERA_TARGET + off, 0xAB);
+                }
+                wr8(CAMERA_DONE, 1);
+                start_camera(mode, side, 3, 0);
+                assert_eq!(camera_target(), (x, z, depth, pitch, 0, 0), "mode {mode} side {side}");
+                assert_eq!(rd8(CAMERA_MODE), mode);
+                assert_eq!(rd8(CAMERA_SIDE), side);
+                assert_eq!(rd8(CAMERA_UNIT), 3);
+                assert_eq!(rd8(CAMERA_DONE), 0, "transition-complete flag is cleared");
+            }
+        }
+
+        #[test]
+        fn battle_camera_focus_unit_modes_use_world_position_table() {
+            let Some(_guard) = setup() else { return };
+            for (side, unit) in [(0u8, 0u8), (0, 4), (1, 2), (1, 5)] {
+                let pos = rom_position(side as u32 * 6 + unit as u32);
+                start_camera(5, side, unit, 0);
+                assert_eq!(camera_target(), (pos[0], pos[2], 0x8000, 0x20, 0, 0), "focus {side}/{unit}");
+                start_camera(9, side, unit, 0);
+                assert_eq!(camera_target(), (pos[0], pos[2], 0x4000, 0x20, 0, 0), "close {side}/{unit}");
+            }
+        }
+
+        #[test]
+        fn battle_camera_keep_target_leaves_target_alone() {
+            let Some(_guard) = setup() else { return };
+            wr32(CAMERA_TARGET, 0x1234);
+            wr32(CAMERA_TARGET + 4, 0x5678);
+            start_camera(7, 0, 0, 0);
+            assert_eq!(rds32(CAMERA_TARGET), 0x1234);
+            assert_eq!(rds32(CAMERA_TARGET + 4), 0x5678);
+            assert_eq!(rd8(CAMERA_MODE), 7);
+        }
+
+        #[test]
+        fn battle_camera_immediate_copies_target_to_perspective_camera() {
+            let Some(_guard) = setup() else { return };
+            for off in 0..20 {
+                wr8(PERSPECTIVE_CAMERA + off, 0xCD);
+            }
+            start_camera(2, 0, 0, 0);
+            assert_eq!(rd8(PERSPECTIVE_CAMERA), 0xCD, "not copied unless immediate == 1");
+            start_camera(2, 0, 0, 1);
+            for off in 0..20 {
+                assert_eq!(rd8(PERSPECTIVE_CAMERA + off), rd8(CAMERA_TARGET + off), "byte {off}");
+            }
+        }
+
+        // ======================== battle unit sprites and motion ========================
+
+        fn create_sprites() {
+            unsafe {
+                clear_sprite_pools();
+                for i in 0..12 {
+                    wr8(MOTION_STATES + i, 0xFF);
+                }
+                create_battle_unit_sprites();
+            }
+        }
+
+        fn unit_sprite(side: u32, unit: u32) -> u32 { rd32(UNIT_SPRITES + (side * 6 + unit) * 4) }
+        fn gauge_sprite(side: u32, unit: u32) -> u32 { rd32(GAUGE_SPRITES + (side * 6 + unit) * 4) }
+        fn motion_state(side: u32, unit: u32) -> u8 { rd8(MOTION_STATES + side * 6 + unit) }
+
+        #[test]
+        fn create_battle_unit_sprites_fills_tables() {
+            let Some(_guard) = setup() else { return };
+            create_sprites();
+            let mut seen = std::collections::BTreeSet::new();
+            for side in 0..2 {
+                for unit in 0..6 {
+                    let (u, g) = (unit_sprite(side, unit), gauge_sprite(side, unit));
+                    assert_ne!(u, 0, "unit sprite {side}/{unit}");
+                    assert_ne!(g, 0, "gauge sprite {side}/{unit}");
+                    assert!(seen.insert(u) && seen.insert(g), "sprite addresses must be unique");
+                    assert_eq!(rd32(g + 40), u, "gauge {side}/{unit} links to its unit sprite");
+                    assert_eq!(motion_state(side, unit), 0, "motion state {side}/{unit} reset");
+                }
+            }
+        }
+
+        #[test]
+        fn configure_battle_unit_sprites_sets_callbacks_flags_and_position() {
+            let Some(_guard) = setup() else { return };
+            create_sprites();
+            for (side, unit, size_class) in [(0u32, 0u32, 0u8), (1, 2, 0), (0, 5, 4)] {
+                let (u, g) = (unit_sprite(side, unit), gauge_sprite(side, unit));
+                wr32(u, rd32(u) | 0x20000 | 0x80000);
+                wr32(g, rd32(g) | 0x20000);
+                wr8(MOTION_STATES + side * 6 + unit, 2);
+                unsafe { configure_battle_unit_sprites(1, 0, size_class, side as u8, unit as u8, 0x100, -0x200) };
+                let pos = rom_position(side * 6 + unit);
+                if size_class == 4 {
+                    assert_eq!(rd32(u + 36), 0x080B_AE19, "double icon callback");
+                    assert_ne!(rd32(u) & 0x80000, 0, "double icon flag set");
+                } else {
+                    assert_eq!(rd32(u + 36), 0x080B_ADD5, "single icon callback");
+                    assert_eq!(rd32(u) & 0x80000, 0, "double icon flag cleared");
+                }
+                assert_eq!(rd32(u) & 0x20000, 0, "unit sprite unhidden");
+                assert_eq!(rd32(g) & 0x20000, 0, "gauge sprite unhidden");
+                assert_eq!(rd32(g + 36), if side == 0 { 0x080B_AEED } else { 0x080B_AEAD });
+                assert_eq!(rds32(g + 44), 0x20000);
+                assert_eq!(rds32(u + 40), pos[0] + 0x100);
+                assert_eq!(rds32(u + 44), pos[1]);
+                assert_eq!(rds32(u + 48), pos[2] - 0x200);
+                assert_eq!(motion_state(side, unit), 0, "configure resets motion state");
+            }
+        }
+
+        #[test]
+        fn sprite_motion_return_to_formation_steps_then_stops() {
+            let Some(_guard) = setup() else { return };
+            create_sprites();
+            for i in 0..12 {
+                wr8(MOTION_STATES + i, 0);
+            }
+            let (side, unit) = (1u32, 1u32);
+            let u = unit_sprite(side, unit);
+            let pos = rom_position(side * 6 + unit);
+            wr32(u + 40, (pos[0] + 0x3000) as u32); // right of target: moves left by 0x1000
+            wr32(u + 48, (pos[2] - 0x1400) as u32); // behind target: moves up by 0xA00
+            wr8(MOTION_STATES + side * 6 + unit, 1);
+            unsafe { update_battle_unit_sprite_motion() };
+            assert_eq!((rds32(u + 40), rds32(u + 48)), (pos[0] + 0x2000, pos[2] - 0xA00));
+            unsafe { update_battle_unit_sprite_motion() };
+            assert_eq!((rds32(u + 40), rds32(u + 48)), (pos[0] + 0x1000, pos[2]));
+            assert_eq!(motion_state(side, unit), 1, "still moving in x");
+            unsafe { update_battle_unit_sprite_motion() };
+            assert_eq!((rds32(u + 40), rds32(u + 48)), (pos[0], pos[2]));
+            assert_eq!(motion_state(side, unit), 0, "arrived");
+            unsafe { update_battle_unit_sprite_motion() };
+            assert_eq!(rds32(u + 40), pos[0], "idle sprites do not move");
+        }
+
+        #[test]
+        fn sprite_motion_move_outward_runs_until_offset_reached() {
+            let Some(_guard) = setup() else { return };
+            create_sprites();
+            for i in 0..12 {
+                wr8(MOTION_STATES + i, 0);
+            }
+            for (side, unit, dir) in [(0u32, 0u32, 1i32), (1, 3, -1)] {
+                let u = unit_sprite(side, unit);
+                let pos = rom_position(side * 6 + unit);
+                wr32(u + 40, pos[0] as u32);
+                wr8(MOTION_STATES + side * 6 + unit, 2);
+                for step in 1..16 {
+                    unsafe { update_battle_unit_sprite_motion() };
+                    assert_eq!(rds32(u + 40), pos[0] + dir * 0x1000 * step, "side {side} step {step}");
+                    assert_eq!(motion_state(side, unit), 2, "side {side} still moving at step {step}");
+                }
+                unsafe { update_battle_unit_sprite_motion() };
+                assert_eq!(rds32(u + 40), pos[0] + dir * 0x10000, "side {side} final x");
+                assert_eq!(motion_state(side, unit), 0, "side {side} stops at +-0x10000");
+            }
+        }
+    }
 }
