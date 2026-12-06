@@ -2111,5 +2111,254 @@ mod tests {
             set_effect(0, 0, 1, 24, 0);
             assert_eq!(build(0, 0, 0, 0).accuracy, penalty_free);
         }
+
+        // ============================ BuildBattleActionChoices ============================
+
+        const CHOICES: u32 = 0x0203_7314; // equipment slot stride 0xA8C, action stride 0x384
+        const CHOICES_SIZE: u32 = 8 * 0xA8C;
+
+        unsafe extern "C" {
+            #[link_name = "func_080E8554"]
+            fn build_battle_action_choices(side: i32, slot: i32);
+        }
+
+        fn action_addr(eq_slot: u32, action: u32) -> u32 { CHOICES + eq_slot * 0xA8C + action * 0x384 }
+        fn choice_addr(eq_slot: u32, action: u32, choice: u32) -> u32 { action_addr(eq_slot, action) + 0xC + choice * 0x94 }
+        fn target_flags(eq_slot: u32, action: u32, choice: u32, side: u32, unit: u32) -> u16 {
+            rd16(choice_addr(eq_slot, action, choice) + 4 + side * 0x48 + unit * 0xC)
+        }
+        fn dirty_choices() {
+            for off in 0..CHOICES_SIZE {
+                wr8(CHOICES + off, 0xFF);
+            }
+        }
+        fn catalog_range(item: u32) -> u8 { rd8(EQUIPMENT_CATALOG + item * EQUIPMENT_RECORD_SIZE + 8) }
+        fn catalog_area(item: u32) -> u8 { rd8(EQUIPMENT_CATALOG + item * EQUIPMENT_RECORD_SIZE + 9) }
+
+        /// Six active units on each side; side 1 units 1 and 4 are knocked out.
+        fn arena() {
+            for side in 0..2 {
+                for slot in 0..6 {
+                    reset_unit(side, slot);
+                    wr8(unit_addr(side, slot), 1);
+                    wr16(unit_addr(side, slot) + 6, 100);
+                }
+            }
+            for slot in [1, 4] {
+                wr16(unit_addr(1, slot) + 4, 8); // flag 8 = knocked out
+            }
+            for side in 0..2 {
+                wr8(SIDE_COMMANDS + side, 0);
+            }
+        }
+
+        /// Independent model of the row-distance and range rules.
+        fn model_in_range(range: u8, attacker_slot: u32, same_side: bool, target: u32) -> bool {
+            let distance = if attacker_slot > 5 {
+                1
+            } else if same_side {
+                match (attacker_slot <= 2, target > 2) {
+                    (true, false) => 0,
+                    (true, true) => 1,
+                    (false, true) => 0,
+                    (false, false) => 1,
+                }
+            } else {
+                1 + (target > 2) as u32 + (attacker_slot > 2) as u32
+            };
+            match range {
+                0 => distance <= 1,
+                1 => distance <= 2,
+                2 => distance <= 3,
+                3 => distance == 2,
+                4 => (2..=3).contains(&distance),
+                5 => distance == 3,
+                _ => false,
+            }
+        }
+
+        /// Units the area covers for one target choice (before the active check).
+        fn model_covered(area: u8, range: u8, attacker_slot: u32, same_side: bool, tc: u32) -> Vec<u32> {
+            let ok = model_in_range(range, attacker_slot, same_side, tc);
+            match area {
+                0 if ok => vec![tc],
+                1 if tc <= 2 && ok => vec![tc, tc + 3],
+                2 if tc != 2 && tc != 5 && ok => vec![tc, tc + 1],
+                3 if (tc == 0 || tc == 3) && ok => vec![tc, tc + 1, tc + 2],
+                4 if tc <= 1 && ok => vec![tc, tc + 1, tc + 3, tc + 4],
+                5 if tc == 0 && ok => (0..6).collect(),
+                7 if tc == 0 => (0..6).collect(),
+                6 if same_side && tc == attacker_slot => vec![tc],
+                _ => vec![],
+            }
+        }
+
+        fn active(side: u32, slot: u32) -> bool { unsafe { is_battle_unit_active(side, slot) != 0 } }
+
+        /// One representative non-passive item for every (area, range, attack/command flags) combination.
+        fn representative_items() -> Vec<u32> {
+            let mut seen = std::collections::HashSet::new();
+            (1..600u32)
+                .filter(|&i| {
+                    let area = catalog_area(i);
+                    catalog_flags(i) & 2 == 0 && area <= 7 && seen.insert((area, catalog_range(i), catalog_flags(i) & 5))
+                })
+                .collect()
+        }
+
+        #[test]
+        fn action_choices_match_area_and_range_model_for_every_weapon_shape() {
+            let Some(_guard) = setup() else { return };
+            let items = representative_items();
+            assert!(items.len() >= 10, "catalog should cover many weapon shapes, got {}", items.len());
+            let mut areas = std::collections::HashSet::new();
+            for (item, a_slot) in items.iter().flat_map(|&i| [0u32, 2, 3, 5].map(|slot| (i, slot))) {
+                arena();
+                assert!(active(0, a_slot) && !active(1, 1) && active(1, 0), "arena premise");
+                set_equipment(0, a_slot, 3, item);
+                dirty_choices();
+                unsafe { build_battle_action_choices(0, a_slot as i32) };
+                let (area, range, flags) = (catalog_area(item), catalog_range(item), catalog_flags(item));
+                areas.insert(area);
+                let attack = flags & 4 != 0;
+                for action in 0..3 {
+                    let ctx = format!("slot {a_slot} item {item} area {area} range {range} flags {flags:#x} action {action}");
+                    let mut expected_choices = 0u8;
+                    for choice in 0..6u32 {
+                        let mut expected_count = 0u8;
+                        let sides: &[u32] = if area == 7 { &[0, 1] } else if attack { &[1] } else { &[0] };
+                        for &side in sides {
+                            let covered = model_covered(area, range, a_slot, side == 0, choice);
+                            for unit in 0..6u32 {
+                                let should = covered.contains(&unit) && active(side, unit);
+                                let got = target_flags(3, action, choice, side, unit) != 0;
+                                assert_eq!(got, should, "{ctx}: choice {choice} side {side} unit {unit}");
+                                expected_count += should as u8;
+                            }
+                        }
+                        for &side in &[0u32, 1] {
+                            if !sides.contains(&side) {
+                                for unit in 0..6u32 {
+                                    assert_eq!(target_flags(3, action, choice, side, unit), 0, "{ctx}: untouched side {side}");
+                                }
+                            }
+                        }
+                        assert_eq!(rd8(choice_addr(3, action, choice)), expected_count, "{ctx}: choice {choice} target count");
+                        expected_choices += (expected_count != 0) as u8;
+                    }
+                    assert_eq!(rd8(action_addr(3, action) + 0xA), expected_choices, "{ctx}: choice count");
+                }
+            }
+            assert!(areas.len() >= 6, "areas exercised: {areas:?}");
+        }
+
+        #[test]
+        fn action_choices_record_stats_and_clear_everything_else() {
+            let Some(_guard) = setup() else { return };
+            arena();
+            let weapon = find_weapon(false);
+            let passive = (1..600u32).find(|&i| catalog_flags(i) & 2 != 0).expect("passive item");
+            set_equipment(0, 0, 1, weapon);
+            set_equipment(0, 0, 2, passive);
+            dirty_choices();
+            unsafe { build_battle_action_choices(0, 0) };
+            for action in 0..3 {
+                let stats = build(0, 0, 1, action);
+                let a = action_addr(1, action as u32);
+                assert_eq!(rd16(a), rd16(STAT_BUFFER + 2), "flags");
+                assert_eq!(rd32(a + 4), stats.attributes, "attributes");
+                assert_eq!(rd16(a + 8), stats.ep_cost, "ep cost");
+                assert!(rd8(a + 0xA) > 0, "a ranged weapon has targets");
+            }
+            // passive items are skipped: the row is cleared but never filled in
+            for action in 0..3 {
+                assert_eq!(rd8(action_addr(2, action) + 0xA), 0);
+                assert_eq!(rd16(action_addr(2, action)), 0xFFFF, "passive action not recorded");
+            }
+            // empty slots have no choices and no targets
+            for slot in [0u32, 3, 4, 5, 6, 7] {
+                for action in 0..3 {
+                    assert_eq!(rd8(action_addr(slot, action) + 0xA), 0, "slot {slot}");
+                    for choice in 0..6 {
+                        assert_eq!(rd8(choice_addr(slot, action, choice)), 0);
+                        for side in 0..2 {
+                            for unit in 0..6 {
+                                assert_eq!(target_flags(slot, action, choice, side, unit), 0);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        #[test]
+        fn action_choices_build_for_the_attackers_own_unit_and_slots_four_to_seven() {
+            let Some(_guard) = setup() else { return };
+            arena();
+            let weapon = find_weapon(false);
+            set_equipment(0, 2, 7, weapon);
+            set_equipment(0, 0, 0, weapon); // a different unit's weapon is ignored
+            dirty_choices();
+            unsafe { build_battle_action_choices(0, 2) };
+            assert!(rd8(action_addr(7, 0) + 0xA) > 0);
+            assert_eq!(rd8(action_addr(0, 0) + 0xA), 0);
+        }
+
+        /// Restores a patched catalog record on drop, even if an assertion fails.
+        struct CatalogPatch { item: u32, saved: [u8; 24] }
+        impl CatalogPatch {
+            fn new(item: u32, range: u8, area: u8, flags: u16) -> Self {
+                let mut saved = [0u8; 24];
+                for (i, b) in saved.iter_mut().enumerate() {
+                    *b = rd8(EQUIPMENT_CATALOG + item * EQUIPMENT_RECORD_SIZE + i as u32);
+                }
+                wr8(EQUIPMENT_CATALOG + item * EQUIPMENT_RECORD_SIZE + 8, range);
+                wr8(EQUIPMENT_CATALOG + item * EQUIPMENT_RECORD_SIZE + 9, area);
+                wr16(EQUIPMENT_CATALOG + item * EQUIPMENT_RECORD_SIZE + 2, flags);
+                CatalogPatch { item, saved }
+            }
+        }
+        impl Drop for CatalogPatch {
+            fn drop(&mut self) {
+                for (i, b) in self.saved.iter().enumerate() {
+                    wr8(EQUIPMENT_CATALOG + self.item * EQUIPMENT_RECORD_SIZE + i as u32, *b);
+                }
+            }
+        }
+
+        #[test]
+        fn action_choices_match_model_for_shapes_missing_from_the_real_catalog() {
+            let Some(_guard) = setup() else { return };
+            let item = find_weapon(false);
+            // every range kind (including the unused exactly-3) with the unused both-sides area, plus the
+            // other areas against exactly-3, from a front and a back attacker
+            let shapes: Vec<(u8, u8)> = (0..=5u8).map(|r| (7, r)).chain((0..=6u8).map(|a| (a, 5))).collect();
+            for (area, range) in shapes {
+                for flags in [0x0004u16, 0x0000] {
+                    let _patch = CatalogPatch::new(item, range, area, flags);
+                    for a_slot in [0u32, 1, 3, 5] {
+                        arena();
+                        set_equipment(0, a_slot, 3, item);
+                        dirty_choices();
+                        unsafe { build_battle_action_choices(0, a_slot as i32) };
+                        let attack = flags & 4 != 0;
+                        let sides: &[u32] = if area == 7 { &[0, 1] } else if attack { &[1] } else { &[0] };
+                        for choice in 0..6u32 {
+                            for &side in sides {
+                                let covered = model_covered(area, range, a_slot, side == 0, choice);
+                                for unit in 0..6u32 {
+                                    let should = covered.contains(&unit) && active(side, unit);
+                                    assert_eq!(
+                                        target_flags(3, 0, choice, side, unit) != 0,
+                                        should,
+                                        "area {area} range {range} flags {flags:#x} slot {a_slot} choice {choice} side {side} unit {unit}"
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }
