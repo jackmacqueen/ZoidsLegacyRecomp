@@ -1770,5 +1770,346 @@ mod tests {
                 assert_eq!(rd16(unit_addr(0, slot) + 8), 0, "transport {slot} ep");
             }
         }
+
+        // ============================ BuildBattleEquipmentStats ============================
+
+        const EQUIPMENT_CATALOG: u32 = 0x087B_2524;
+        const EQUIPMENT_RECORD_SIZE: u32 = 0x18;
+        const STAT_BUFFER: u32 = 0x0203_0400; // an EWRAM address: the weight-penalty call takes 32-bit pointers
+        const SIDE_COMMANDS: u32 = BATTLE_STATE + 0x27BE;
+        const KIND_ATTACK_POWER: u16 = 15;
+        const KIND_DOUBLE_ATTACK_POWER: u16 = 18;
+        const KIND_DOUBLE_MELEE_POWER: u16 = 29;
+        const KIND_IGNORE_MELEE_DEFENSE: u16 = 32;
+        const KIND_MELEE_SPECIAL_FLAG: u16 = 33;
+        const KIND_MELEE_POWER: u16 = 34;
+        const WEAPON_MELEE: u32 = 0x10;
+
+        unsafe extern "C" {
+            #[link_name = "func_080E8C90"]
+            fn build_battle_equipment_stats(side: i32, slot: i32, equipment: i32, action: i32, out: usize) -> u16;
+            #[link_name = "func_080E8C48"]
+            fn is_battle_combined_attack_leader(side: u8, unit: u8) -> i32;
+        }
+
+        fn catalog_attributes(item: u32) -> u32 { rd32(EQUIPMENT_CATALOG + item * EQUIPMENT_RECORD_SIZE + 4) }
+        fn catalog_flags(item: u32) -> u16 { rd16(EQUIPMENT_CATALOG + item * EQUIPMENT_RECORD_SIZE + 2) }
+        fn catalog_power(item: u32) -> i16 { rd16(EQUIPMENT_CATALOG + item * EQUIPMENT_RECORD_SIZE + 0xA) as i16 }
+
+        /// First ordinary weapon (not a command/unusable record) with positive power, melee or ranged.
+        fn find_weapon(melee: bool) -> u32 {
+            (1..600u32)
+                .find(|&i| {
+                    catalog_flags(i) & 1 == 0
+                        && catalog_power(i) > 0
+                        && catalog_power(i) < 3000
+                        && ((catalog_attributes(i) & WEAPON_MELEE) != 0) == melee
+                })
+                .expect("weapon in catalog")
+        }
+
+        fn set_equipment(side: u32, slot: u32, eq_slot: u32, item: u32) {
+            wr16(unit_addr(side, slot) + 0x52 + eq_slot * 4, item as u16);
+        }
+        fn set_effect(side: u32, slot: u32, index: u32, kind: u16, value: i16) {
+            wr16(effect_addr(side, slot, index) + 4, kind);
+            wr16(effect_addr(side, slot, index) + 6, value as u16);
+        }
+
+        /// Fresh side-0 unit 0 holding `item` in equipment slot 0, no effects, no combined command.
+        fn weapon_unit(item: u32) {
+            for slot in 0..6 {
+                reset_unit(0, slot);
+            }
+            for side in 0..2 {
+                wr8(SIDE_COMMANDS + side, 0);
+            }
+            set_equipment(0, 0, 0, item);
+        }
+
+        struct Built { id: u16, power: i16, accuracy: i16, attributes: u32, ep_cost: u16 }
+
+        fn build(side: i32, slot: i32, eq_slot: i32, action: i32) -> Built {
+            for off in 0..0x18 {
+                wr8(STAT_BUFFER + off, 0);
+            }
+            let id = unsafe { build_battle_equipment_stats(side, slot, eq_slot, action, STAT_BUFFER as usize) };
+            Built {
+                id,
+                power: rd16(STAT_BUFFER + 0xA) as i16,
+                accuracy: rd16(STAT_BUFFER + 0xC) as i16,
+                attributes: rd32(STAT_BUFFER + 4),
+                ep_cost: rd16(STAT_BUFFER + 0x10),
+            }
+        }
+
+        #[test]
+        fn equipment_stats_empty_slot_returns_zero_and_writes_nothing() {
+            let Some(_guard) = setup() else { return };
+            weapon_unit(find_weapon(false));
+            let b = build(0, 0, 1, 0);
+            assert_eq!((b.id, b.power, b.attributes), (0, 0, 0));
+        }
+
+        #[test]
+        fn equipment_stats_returns_item_id_and_catalog_attributes() {
+            let Some(_guard) = setup() else { return };
+            for melee in [false, true] {
+                let item = find_weapon(melee);
+                weapon_unit(item);
+                let b = build(0, 0, 0, 0);
+                assert_eq!(b.id as u32, item);
+                assert_eq!(b.attributes, catalog_attributes(item));
+                assert!(b.power > 0);
+            }
+        }
+
+        #[test]
+        fn equipment_stats_attack_power_and_hit_rate_effects_add_values() {
+            let Some(_guard) = setup() else { return };
+            weapon_unit(find_weapon(false));
+            let base = build(0, 0, 0, 0);
+            set_effect(0, 0, 0, KIND_ATTACK_POWER, 7);
+            set_effect(0, 0, 1, KIND_ATTACK_POWER, 5);
+            set_effect(0, 0, 2, 16, 3);
+            let b = build(0, 0, 0, 0);
+            assert_eq!(b.power, base.power + 12);
+            assert_eq!(b.accuracy, base.accuracy + 3);
+            // an effect in the last of the 32 slots is still honoured
+            set_effect(0, 0, 0, 0, 0);
+            set_effect(0, 0, 1, 0, 0);
+            set_effect(0, 0, 31, KIND_ATTACK_POWER, 9);
+            assert_eq!(build(0, 0, 0, 0).power, base.power + 9);
+        }
+
+        #[test]
+        fn equipment_stats_effects_are_read_from_the_attackers_own_unit_and_side() {
+            let Some(_guard) = setup() else { return };
+            weapon_unit(find_weapon(false));
+            let base = build(0, 0, 0, 0);
+            set_effect(0, 1, 0, KIND_ATTACK_POWER, 50);
+            set_effect(1, 0, 0, KIND_ATTACK_POWER, 50);
+            assert_eq!(build(0, 0, 0, 0).power, base.power);
+            // and the same weapon on side 1 reads side 1's effects
+            reset_unit(1, 0);
+            set_equipment(1, 0, 0, find_weapon(false));
+            set_effect(1, 0, 0, KIND_ATTACK_POWER, 50);
+            assert_eq!(build(1, 0, 0, 0).power, base.power + 50);
+        }
+
+        #[test]
+        fn equipment_stats_melee_flag_effects_apply_only_to_melee_on_action_zero() {
+            let Some(_guard) = setup() else { return };
+            for (kind, bit) in [(KIND_IGNORE_MELEE_DEFENSE, 0x200u32), (KIND_MELEE_SPECIAL_FLAG, 0x4000)] {
+                weapon_unit(find_weapon(true));
+                let base = build(0, 0, 0, 0);
+                assert_eq!(base.attributes & bit, catalog_attributes(base.id as u32) & bit);
+                set_effect(0, 0, 0, kind, 1);
+                assert_ne!(build(0, 0, 0, 0).attributes & bit, 0, "kind {kind} on melee action 0");
+                assert_eq!(build(0, 0, 0, 0).attributes, base.attributes | bit);
+                assert_eq!(build(0, 0, 0, 1).attributes & bit, base.attributes & bit, "kind {kind}, action 1");
+                weapon_unit(find_weapon(false));
+                set_effect(0, 0, 0, kind, 1);
+                assert_eq!(build(0, 0, 0, 0).attributes & bit, 0, "kind {kind} must not touch ranged weapons");
+            }
+        }
+
+        #[test]
+        fn equipment_stats_melee_power_effect_applies_only_to_melee_on_action_zero() {
+            let Some(_guard) = setup() else { return };
+            weapon_unit(find_weapon(true));
+            let base = build(0, 0, 0, 0);
+            set_effect(0, 0, 0, KIND_MELEE_POWER, 11);
+            assert_eq!(build(0, 0, 0, 0).power, base.power + 11);
+            assert_eq!(build(0, 0, 0, 1).power, base.power);
+            weapon_unit(find_weapon(false));
+            let ranged = build(0, 0, 0, 0);
+            set_effect(0, 0, 0, KIND_MELEE_POWER, 11);
+            assert_eq!(build(0, 0, 0, 0).power, ranged.power);
+        }
+
+        #[test]
+        fn equipment_stats_doubling_effects_apply_after_additions() {
+            let Some(_guard) = setup() else { return };
+            weapon_unit(find_weapon(true));
+            let base = build(0, 0, 0, 0);
+            set_effect(0, 0, 0, KIND_ATTACK_POWER, 7);
+            set_effect(0, 0, 1, KIND_DOUBLE_ATTACK_POWER, 0);
+            assert_eq!(build(0, 0, 0, 0).power, (base.power + 7) * 2, "(power + bonus) * 2");
+            set_effect(0, 0, 1, 0, 0);
+            set_effect(0, 0, 2, KIND_DOUBLE_MELEE_POWER, 0);
+            assert_eq!(build(0, 0, 0, 0).power, (base.power + 7) * 2, "melee doubling on a melee weapon");
+            set_effect(0, 0, 1, KIND_DOUBLE_ATTACK_POWER, 0);
+            assert_eq!(build(0, 0, 0, 0).power, (base.power + 7) * 4, "both doublings stack");
+
+            weapon_unit(find_weapon(false));
+            let ranged = build(0, 0, 0, 0);
+            set_effect(0, 0, 0, KIND_DOUBLE_MELEE_POWER, 0);
+            assert_eq!(build(0, 0, 0, 0).power, ranged.power, "melee doubling ignores ranged weapons");
+            set_effect(0, 0, 1, KIND_DOUBLE_ATTACK_POWER, 0);
+            assert_eq!(build(0, 0, 0, 0).power, ranged.power * 2);
+        }
+
+        #[test]
+        fn equipment_stats_leader_check_matches_command_and_unit() {
+            let Some(_guard) = setup() else { return };
+            weapon_unit(find_weapon(false));
+            let leader = |side: u8, unit: u8| unsafe { is_battle_combined_attack_leader(side, unit) };
+            assert_eq!(leader(0, 4), 0);
+            wr8(SIDE_COMMANDS, 47);
+            assert_eq!((leader(0, 4), leader(0, 1), leader(1, 4)), (1, 0, 0));
+            for command in [46, 48] {
+                wr8(SIDE_COMMANDS, command);
+                assert_eq!((leader(0, 1), leader(0, 4)), (1, 0), "command {command}");
+            }
+        }
+
+        #[test]
+        fn equipment_stats_front_row_combined_attack_sums_teammates_ranged_power() {
+            let Some(_guard) = setup() else { return };
+            let item = find_weapon(false);
+            weapon_unit(item);
+            for slot in 0..6 {
+                set_equipment(0, slot, 0, item);
+            }
+            wr16(unit_addr(0, 4) + 8, 321);
+            let single = build(0, 4, 0, 0);
+            wr8(SIDE_COMMANDS, 47);
+            let combined = build(0, 4, 0, 0);
+            assert_eq!(combined.power, single.power * 3, "leader + units 0 and 2");
+            assert_eq!(combined.id, 0x321);
+            assert_eq!(combined.ep_cost, 321, "leader spends all of its EP");
+            assert_eq!(build(0, 4, 0, 1).power, single.power, "action 1 is not a combined attack");
+            assert_eq!(build(0, 0, 0, 0).power, single.power, "non-leaders are unaffected");
+            assert_eq!(build(0, 0, 0, 0).id as u32, item);
+            // a melee weapon on the leader gets nothing from the ranged combination
+            let melee = find_weapon(true);
+            set_equipment(0, 4, 0, melee);
+            wr8(SIDE_COMMANDS, 0);
+            let melee_single = build(0, 4, 0, 0);
+            wr8(SIDE_COMMANDS, 47);
+            let melee_combined = build(0, 4, 0, 0);
+            assert_eq!((melee_combined.power, melee_combined.id as u32), (melee_single.power, melee));
+        }
+
+        #[test]
+        fn equipment_stats_front_row_combined_attack_uses_strongest_teammate_weapon() {
+            let Some(_guard) = setup() else { return };
+            let weak = find_weapon(false);
+            let strong = (1..600u32)
+                .filter(|&i| catalog_flags(i) & 1 == 0 && catalog_attributes(i) & WEAPON_MELEE == 0)
+                .filter(|&i| catalog_power(i) < 3000)
+                .max_by_key(|&i| catalog_power(i))
+                .unwrap();
+            assert!(catalog_power(strong) > catalog_power(weak));
+            weapon_unit(weak);
+            set_equipment(0, 4, 0, weak);
+            set_equipment(0, 0, 0, weak);
+            set_equipment(0, 0, 5, strong); // unit 0's best weapon is in a later slot
+            set_equipment(0, 2, 0, weak);
+            let unit0_best = build(0, 0, 5, 0).power;
+            let weak_power = build(0, 4, 0, 0).power;
+            wr8(SIDE_COMMANDS, 47);
+            assert_eq!(build(0, 4, 0, 0).power, weak_power + unit0_best + weak_power);
+        }
+
+        #[test]
+        fn equipment_stats_rear_row_combined_attack_sums_melee_from_units_3_and_5() {
+            let Some(_guard) = setup() else { return };
+            let item = find_weapon(true);
+            weapon_unit(item);
+            for slot in 0..6 {
+                set_equipment(0, slot, 0, item);
+            }
+            wr16(unit_addr(0, 1) + 8, 77);
+            let single = build(0, 1, 0, 0);
+            for command in [46u8] {
+                wr8(SIDE_COMMANDS, command);
+                let combined = build(0, 1, 0, 0);
+                assert_eq!(combined.power, single.power * 3, "leader + units 3 and 5");
+                assert_eq!(combined.id, 0x320);
+                assert_eq!(combined.ep_cost, 77);
+            }
+            // units outside 3 and 5 contribute nothing
+            for slot in [0, 2, 4] {
+                reset_unit(0, slot);
+            }
+            assert_eq!(build(0, 1, 0, 0).power, single.power * 3);
+            reset_unit(0, 3);
+            assert_eq!(build(0, 1, 0, 0).power, single.power * 2);
+        }
+
+        #[test]
+        fn equipment_stats_single_unit_combined_attack_needs_the_special_item() {
+            let Some(_guard) = setup() else { return };
+            let melee = find_weapon(true);
+            weapon_unit(melee);
+            set_equipment(0, 4, 0, melee);
+            set_equipment(0, 1, 0, melee);
+            let teammate = build(0, 4, 0, 0).power;
+            wr8(SIDE_COMMANDS, 48);
+            // an ordinary item on the leader is untouched
+            let plain = build(0, 1, 0, 0);
+            assert_eq!(plain.id as u32, melee);
+            set_equipment(0, 1, 1, 0x56);
+            let special_alone = {
+                wr8(SIDE_COMMANDS, 0);
+                build(0, 1, 1, 0)
+            };
+            wr8(SIDE_COMMANDS, 48);
+            let special = build(0, 1, 1, 0);
+            assert_eq!(special.id, 0x322);
+            assert_eq!(special.power, special_alone.power + teammate);
+        }
+
+        #[test]
+        fn equipment_stats_pilot_level_scales_accuracy_unless_pilot_is_inactive() {
+            let Some(_guard) = setup() else { return };
+            let item = (1..600u32)
+                .find(|&i| catalog_flags(i) & 1 == 0 && catalog_power(i) > 0 && rd16(EQUIPMENT_CATALOG + i * 0x18 + 0xC) >= 50)
+                .expect("weapon with accuracy");
+            weapon_unit(item);
+            let unit = unit_addr(0, 0);
+            wr8(unit + 0x39, 20); // level the unit's weapons want
+            wr8(unit + 0x70 + 0x30, 5); // pilot level
+            let weak = build(0, 0, 0, 0).accuracy;
+            wr8(unit + 0x70 + 0x30, 20);
+            let strong = build(0, 0, 0, 0).accuracy;
+            assert!(weak < strong, "a low-level pilot loses accuracy ({weak} vs {strong})");
+            // an inactive pilot is ignored entirely: no penalty even at level 5
+            wr8(unit + 0x70 + 0x30, 5);
+            set_effect(0, 0, 0, 24, 0);
+            assert_eq!(build(0, 0, 0, 0).accuracy, strong);
+        }
+
+        #[test]
+        fn equipment_stats_auxiliary_pilot_adds_level_only_when_assigned_and_active() {
+            let Some(_guard) = setup() else { return };
+            let item = (1..600u32)
+                .find(|&i| catalog_flags(i) & 1 == 0 && catalog_power(i) > 0 && rd16(EQUIPMENT_CATALOG + i * 0x18 + 0xC) >= 50)
+                .expect("weapon with accuracy");
+            weapon_unit(item);
+            let unit = unit_addr(0, 0);
+            wr8(unit + 0x39, 20);
+            wr8(unit + 0x70 + 0x30, 5);
+            wr8(unit + 0xB0 + 0x28, 15); // auxiliary pilot level bonus: 5 + 15 reaches the required 20
+            let without = build(0, 0, 0, 0).accuracy;
+            wr8(unit + 0x70 + 0x31, 1); // auxiliary pilot assigned but its effect is not active
+            assert_eq!(build(0, 0, 0, 0).accuracy, without);
+            set_effect(0, 0, 0, 23, 0); // active, but nobody is assigned
+            wr8(unit + 0x70 + 0x31, 0);
+            assert_eq!(build(0, 0, 0, 0).accuracy, without);
+            wr8(unit + 0x70 + 0x31, 1);
+            assert!(build(0, 0, 0, 0).accuracy > without, "assigned and active auxiliary pilot raises the level");
+            // an inactive main pilot silences the auxiliary pilot too: no accuracy penalty at all
+            let penalty_free = {
+                wr8(unit + 0x70 + 0x30, 99);
+                let a = build(0, 0, 0, 0).accuracy;
+                wr8(unit + 0x70 + 0x30, 5);
+                a
+            };
+            set_effect(0, 0, 1, 24, 0);
+            assert_eq!(build(0, 0, 0, 0).accuracy, penalty_free);
+        }
     }
 }
