@@ -5168,5 +5168,179 @@ mod tests {
                 }
             }
         }
+
+        // ---- selection helpers and background shake ----
+        unsafe extern "C" {
+            #[link_name = "func_080CBE08"]
+            fn is_selected_target_choice_valid(side: i32, choice: i32) -> i32;
+            #[link_name = "func_080BFAD0"]
+            fn remove_battle_action_effects(side: u8, unit: u8, bank: u8);
+            #[link_name = "func_080CD5CC"]
+            fn build_selected_target_list();
+            #[link_name = "func_080D2244"]
+            fn update_background_shake();
+            #[link_name = "func_080D218C"]
+            fn start_background_shake();
+            #[link_name = "func_080D2200"]
+            fn request_background_shake_stop();
+        }
+        const SHAKE_STATE: u32 = 0x0203_4869;
+        const SHAKE_FRAME: u32 = 0x0203_486A;
+
+        #[test]
+        fn a_target_choice_is_valid_when_any_unit_on_that_side_can_be_hit() {
+            let Some(_guard) = setup() else { return };
+            for off in 0..CHOICES_SIZE { wr8(CHOICES + off, 0); }
+            // the action being picked is the one after those already chosen
+            wr8(SELECTION, 2);
+            wr8(SELECTION + 1 + 2, 4); // equipment slots[2] = 4
+            let flags_addr = |choice: u32, side: u32, unit: u32| choice_addr(4, 2, choice) + 4 + side * 0x48 + unit * 0xC;
+            assert_eq!(unsafe { is_selected_target_choice_valid(1, 3) }, 0);
+            for unit in 0..6 {
+                for (side, choice) in [(0u32, 3u32), (1, 2), (1, 4)] {
+                    wr16(flags_addr(choice, side, unit), 0x02);
+                }
+            }
+            assert_eq!(unsafe { is_selected_target_choice_valid(1, 3) }, 0, "other bits do not count");
+            wr16(flags_addr(3, 0, 5), 1);
+            assert_eq!(unsafe { is_selected_target_choice_valid(1, 3) }, 0, "valid unit is on the other side");
+            assert_eq!(unsafe { is_selected_target_choice_valid(0, 3) }, 1, "the last unit slot counts");
+            wr16(flags_addr(3, 0, 5), 0);
+            wr16(flags_addr(3, 1, 0), 0x03);
+            assert_eq!(unsafe { is_selected_target_choice_valid(1, 3) }, 1, "the first unit slot counts");
+            assert_eq!(unsafe { is_selected_target_choice_valid(1, 2) }, 0, "other choices are independent");
+            assert_eq!(unsafe { is_selected_target_choice_valid(1, 4) }, 0);
+            // a different action index reads a different action
+            wr8(SELECTION, 1);
+            assert_eq!(unsafe { is_selected_target_choice_valid(1, 3) }, 0);
+        }
+
+        const REMOVAL_MASKS: u32 = 0x0203_ED28;
+        #[test]
+        fn action_effects_flagged_in_a_removal_mask_are_removed() {
+            let Some(_guard) = setup() else { return };
+            reset_unit(0, 1);
+            arena();
+            let set = |i: u32, flags: u16| { wr16(effect_addr(0, 1, i) + 4, flags); wr16(effect_addr(0, 1, i) + 6, 5); };
+            // removing an effect shifts the later ones down, so only one flagged effect is used here
+            set(0, 0x2000 | 0x0002); // action lifetime, not flagged
+            set(1, 0x2000 | 0x0001); // action lifetime, flagged
+            set(2, 0x4000 | 0x0001); // other lifetime, flagged
+            set(3, 0x0001);          // no lifetime, flagged
+            let mask_addr = |bank: u32, side: u32, unit: u32| REMOVAL_MASKS + (bank + 1) * 48 + side * 24 + unit * 4;
+            for bank in 0..3 { for side in 0..2 { for unit in 0..6 { wr32(mask_addr(bank, side, unit), 0); } } }
+            wr32(mask_addr(1, 0, 1), (1 << 1) | (1 << 2) | (1 << 3));
+            wr32(mask_addr(0, 0, 1), 0xFFFF_FFFF); // a different bank must not be used
+            unsafe { remove_battle_action_effects(0, 1, 1) };
+            let after: Vec<u16> = (0..4).map(|i| kind_flags(0, 1, i)).collect();
+            assert_eq!(after, vec![0x2002, 0, 0x4001, 0x0001], "only the flagged action effect is removed (leaving a gap)");
+            // the last slot is checked as well
+            for i in 0..4 { wr16(effect_addr(0, 1, i) + 4, 0); }
+            set(31, 0x2000 | 0x0001);
+            wr32(mask_addr(1, 0, 1), 1 << 31);
+            unsafe { remove_battle_action_effects(0, 1, 1) };
+            assert_eq!(kind_flags(0, 1, 31), 0);
+            // a bank that does not flag it leaves it alone
+            set(5, 0x2000 | 0x0001);
+            unsafe { remove_battle_action_effects(0, 1, 2) };
+            assert_eq!(kind_flags(0, 1, 5), 0x2001);
+            unsafe { remove_battle_action_effects(0, 1, 0) };
+            assert_eq!(kind_flags(0, 1, 5), 0, "bank 0 flags everything");
+        }
+
+        #[test]
+        fn inactive_units_keep_their_action_effects() {
+            let Some(_guard) = setup() else { return };
+            arena();
+            reset_unit(1, 1);
+            wr16(effect_addr(1, 1, 0) + 4, 0x2001);
+            for bank in 0..3 { for side in 0..2 { for unit in 0..6 { wr32(REMOVAL_MASKS + (bank + 1) * 48 + side * 24 + unit * 4, 0xFFFF_FFFF); } } }
+            assert_eq!(unsafe { is_battle_unit_active(1, 1) }, 0, "side 1 unit 1 is knocked out");
+            unsafe { remove_battle_action_effects(1, 1, 0) };
+            assert_eq!(kind_flags(1, 1, 0), 0x2001);
+        }
+
+        const TARGET_LIST: u32 = BATTLE_STATE + 0xA058;
+        const TARGET_OUTCOMES: u32 = 0x0203_ED02;
+        #[test]
+        fn the_selected_target_list_collects_each_affected_unit_once() {
+            let Some(_guard) = setup() else { return };
+            for i in 0..12 { wr8(TARGET_LIST + i * 2, 0x12); wr8(TARGET_LIST + i * 2 + 1, 0x34); }
+            for i in 0..36 { wr8(TARGET_OUTCOMES + i, 0); }
+            wr8(SELECTION, 3);
+            let outcome = |action: u32, side: u32, unit: u32, v: u8| wr8(TARGET_OUTCOMES + action * 12 + side * 6 + unit, v);
+            outcome(0, 1, 2, 5);
+            outcome(0, 0, 4, 1);
+            outcome(1, 1, 2, 7); // same unit again: listed once
+            outcome(1, 0, 4, 1); // the list's first entry again: listed once
+            outcome(2, 0, 0, 2);
+            outcome(3, 1, 1, 9); // a fourth action is not selected
+            unsafe { build_selected_target_list() };
+            let entries: Vec<(u8, u8)> = (0..12).map(|i| (rd8(TARGET_LIST + i * 2), rd8(TARGET_LIST + i * 2 + 1))).collect();
+            assert_eq!(&entries[..3], &[(0, 4), (1, 2), (0, 0)], "scan order is by action, then side, then unit: {entries:?}");
+            assert!(entries[3..].iter().all(|e| e.0 == 0xFF), "{entries:?}");
+        }
+
+        #[test]
+        fn the_selected_target_list_holds_twelve_entries() {
+            let Some(_guard) = setup() else { return };
+            for i in 0..36 { wr8(TARGET_OUTCOMES + i, 1); }
+            wr8(SELECTION, 3);
+            for i in 0..40 { wr8(TARGET_LIST + 24 + i, 0x77); }
+            unsafe { build_selected_target_list() };
+            let entries: Vec<(u8, u8)> = (0..12).map(|i| (rd8(TARGET_LIST + i * 2), rd8(TARGET_LIST + i * 2 + 1))).collect();
+            let expected: Vec<(u8, u8)> = (0..2).flat_map(|s| (0..6).map(move |u| (s, u))).collect();
+            assert_eq!(entries, expected);
+            assert_eq!(rd8(TARGET_LIST + 24), 0x77, "nothing is written past the list");
+        }
+
+        #[test]
+        fn the_background_shake_swings_around_the_camera_scroll() {
+            let Some(_guard) = setup() else { return };
+            wr32(CAMERA_SCROLL, 1000);
+            wr16(DISPLAY_CONTROL, 0);
+            unsafe { start_background_shake() };
+            assert_eq!((rd8(SHAKE_STATE), rd8(SHAKE_FRAME)), (1, 0));
+            assert_eq!(rd16(DISPLAY_CONTROL), 0x200);
+            assert_eq!((rd16(BLEND_CONTROL), rd16(BLEND_LEVEL)), (0x442, 0x1010));
+            let sin = |f: i32| -> i32 {
+                // Sin256: one full wave per 256 steps, amplitude 0x100
+                (((f as f64) * std::f64::consts::TAU / 256.0).sin() * 256.0).round() as i32
+            };
+            for frame in 0..40u8 {
+                unsafe { update_background_shake() };
+                let s = rd32(CAMERA_SCROLL + 8) as i32 - 1000;
+                let expected = sin(frame as i32 * 2) * 8;
+                let expected = if frame & 1 == 1 { -expected } else { expected };
+                assert!((s - expected).abs() <= 16, "frame {frame}: {s} vs {expected}");
+                assert_eq!(rd8(SHAKE_FRAME), frame + 1);
+            }
+            wr8(SHAKE_STATE, 0);
+            wr32(CAMERA_SCROLL + 8, 77);
+            unsafe { update_background_shake() };
+            assert_eq!(rd32(CAMERA_SCROLL + 8), 77, "an idle shake does nothing");
+        }
+
+        #[test]
+        fn a_stopping_shake_ends_at_the_next_zero_crossing() {
+            let Some(_guard) = setup() else { return };
+            wr16(DISPLAY_CONTROL, 0xFFFF);
+            for (frame, ends) in [(1u8, false), (0x3F, false), (0x40, true), (0x41, false), (0x7F, false), (0x80, true), (0xC0, true), (0xC1, false)] {
+                wr8(SHAKE_STATE, 1);
+                wr8(SHAKE_FRAME, frame);
+                unsafe { request_background_shake_stop() };
+                assert_eq!(rd8(SHAKE_STATE), 2);
+                unsafe { update_background_shake() };
+                if ends {
+                    assert_eq!(rd8(SHAKE_STATE), 0, "frame {frame:#x}");
+                    assert_eq!(rd8(SHAKE_FRAME), frame, "the frame does not advance on the stopping frame");
+                    assert_eq!(rd16(DISPLAY_CONTROL) & 0x200, 0);
+                    wr16(DISPLAY_CONTROL, 0xFFFF);
+                } else {
+                    assert_eq!(rd8(SHAKE_STATE), 2, "frame {frame:#x}");
+                    assert_eq!(rd8(SHAKE_FRAME), frame + 1);
+                }
+            }
+        }
     }
 }
