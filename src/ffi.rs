@@ -6994,5 +6994,178 @@ mod tests {
                 assert_eq!(map[i], expected, "entry {i}");
             }
         }
+
+        // ---- equipment slot selection ----
+        unsafe extern "C" {
+            #[link_name = "func_080CBAB4"]
+            fn select_equipment_slot(delta: u8) -> i32;
+        }
+        const PREF_COUNTS: u32 = 0x0202_8200;
+        const PREF_SLOTS: u32 = 0x0202_8206;
+        const CHOSEN: u32 = BATTLE_STATE + 0xA1B0;
+
+        fn catalog_find(pred: impl Fn(u32) -> bool) -> u32 { (1..700u32).find(|&i| catalog_power(i) > 0 && catalog_power(i) < 3000 && pred(i)).expect("catalog item") }
+        fn plain_weapon() -> u32 { catalog_find(|i| catalog_flags(i) & 3 == 0 && catalog_attributes(i) & WEAPON_MELEE == 0) }
+        fn melee_weapon() -> u32 { catalog_find(|i| catalog_flags(i) & 3 == 0 && catalog_attributes(i) & WEAPON_MELEE != 0) }
+        fn command_item() -> u32 { (1..700u32).find(|&i| catalog_flags(i) & 3 == 1).expect("command item") }
+        fn passive_item() -> u32 { (1..700u32).find(|&i| catalog_flags(i) & 2 != 0).expect("passive item") }
+
+        /// Side 0 unit 0 acts, holding `equipment` (0 = empty) in its eight slots, with `chosen` earlier actions picked.
+        fn stage_selection(equipment: [u32; 8], chosen: &[u8]) {
+            weapon_unit(plain_weapon());
+            for (slot, item) in equipment.iter().enumerate() { set_equipment(0, 0, slot as u32, *item); }
+            wr32(BATTLE_STATE + 0x27A8, unit_addr(0, 0));
+            wr32(0x0203_3F38, unit_addr(0, 0));
+            wr8(SCENE_SIDE, 0);
+            wr8(SCENE_SIDE + 1, 0);
+            wr8(SELECTION_RAM, chosen.len() as u8);
+            for i in 0..8 { wr8(CHOSEN + i, 0xEE); }
+            for (i, c) in chosen.iter().enumerate() { wr8(CHOSEN + i as u32, *c); }
+            for i in 0..8 { wr8(PREF_COUNTS + i, 0); }
+        }
+        fn chosen_slot(action: u32) -> u8 { rd8(CHOSEN + action) }
+
+        #[test]
+        fn the_first_usable_slot_is_chosen_for_the_first_action() {
+            let Some(_guard) = setup() else { return };
+            let (w, c, p, m) = (plain_weapon(), command_item(), passive_item(), melee_weapon());
+            stage_selection([0, 0, w, w, 0, 0, 0, 0], &[]);
+            assert_eq!(unsafe { select_equipment_slot(0) }, 1);
+            assert_eq!(chosen_slot(0), 2);
+            stage_selection([p, 0, 0, c, w, 0, 0, 0], &[]);
+            assert_eq!(unsafe { select_equipment_slot(0) }, 1);
+            assert_eq!(chosen_slot(0), 3, "a passive item is skipped but a command is fine for the first action");
+            stage_selection([0, m, 0, 0, 0, 0, 0, 0], &[]);
+            assert_eq!(unsafe { select_equipment_slot(0) }, 1);
+            assert_eq!(chosen_slot(0), 1, "melee is allowed for the first action");
+            stage_selection([p, 0, 0, 0, 0, 0, 0, p], &[]);
+            assert_eq!(unsafe { select_equipment_slot(0) }, 0);
+            assert_eq!(chosen_slot(0), 0xEE, "nothing usable leaves the choice alone");
+            stage_selection([0, 0, 0, 0, 0, 0, 0, w], &[]);
+            assert_eq!(unsafe { select_equipment_slot(0) }, 1);
+            assert_eq!(chosen_slot(0), 7, "slot 7 is scanned");
+        }
+
+        #[test]
+        fn later_actions_skip_used_slots_commands_and_melee_weapons() {
+            let Some(_guard) = setup() else { return };
+            let (w, c, m) = (plain_weapon(), command_item(), melee_weapon());
+            stage_selection([w, c, m, w, w, 0, 0, 0], &[0]);
+            assert_eq!(unsafe { select_equipment_slot(0) }, 1);
+            assert_eq!(chosen_slot(1), 3, "slot 0 is used, 1 is a command, 2 is melee");
+            stage_selection([w, c, m, 0, 0, 0, 0, 0], &[0]);
+            assert_eq!(unsafe { select_equipment_slot(0) }, 0);
+            assert_eq!(chosen_slot(1), 0xEE);
+            stage_selection([w, w, w, 0, 0, 0, 0, 0], &[0, 1]);
+            assert_eq!(unsafe { select_equipment_slot(0) }, 1);
+            assert_eq!(chosen_slot(2), 2, "every earlier action's slot is excluded");
+            stage_selection([w, w, 0, 0, 0, 0, 0, 0], &[1, 0]);
+            assert_eq!(unsafe { select_equipment_slot(0) }, 0, "all used");
+        }
+
+        #[test]
+        fn a_remembered_choice_is_used_when_it_is_still_valid() {
+            let Some(_guard) = setup() else { return };
+            let (w, c, m) = (plain_weapon(), command_item(), melee_weapon());
+            let remember = |unit: u32, slots: [u8; 3], n: u8| { wr8(PREF_COUNTS + unit, n); for (i, s) in slots.iter().enumerate() { wr8(PREF_SLOTS + unit * 3 + i as u32, *s); } };
+            stage_selection([w, w, w, w, 0, 0, 0, 0], &[]);
+            remember(0, [3, 1, 2], 2);
+            assert_eq!(unsafe { select_equipment_slot(0) }, 1);
+            assert_eq!(chosen_slot(0), 3, "the remembered slot beats the first usable one");
+            stage_selection([w, w, w, w, 0, 0, 0, 0], &[3]);
+            remember(0, [3, 1, 2], 2);
+            assert_eq!(unsafe { select_equipment_slot(0) }, 1);
+            assert_eq!(chosen_slot(1), 1, "the second action uses the second remembered slot");
+            stage_selection([w, w, w, w, 0, 0, 0, 0], &[3, 1]);
+            remember(0, [3, 1, 2], 2);
+            assert_eq!(unsafe { select_equipment_slot(0) }, 1);
+            assert_eq!(chosen_slot(2), 0, "beyond the remembered count the first usable slot is taken");
+            stage_selection([w, w, w, w, 0, 0, 0, 0], &[1]);
+            remember(0, [1, 1, 2], 2);
+            assert_eq!(unsafe { select_equipment_slot(0) }, 1);
+            assert_eq!(chosen_slot(1), 0, "a remembered slot an earlier action already uses falls back");
+            stage_selection([w, 0, w, 0, 0, 0, 0, 0], &[]);
+            remember(0, [1, 0, 0], 1);
+            assert_eq!(unsafe { select_equipment_slot(0) }, 1);
+            assert_eq!(chosen_slot(0), 0, "an empty remembered slot falls back");
+            stage_selection([w, c, w, 0, 0, 0, 0, 0], &[]);
+            remember(0, [1, 0, 0], 1);
+            assert_eq!(unsafe { select_equipment_slot(0) }, 1);
+            assert_eq!(chosen_slot(0), 0, "a remembered command falls back");
+            stage_selection([w, w, m, 0, 0, 0, 0, 0], &[0]);
+            remember(0, [0, 2, 0], 2);
+            assert_eq!(unsafe { select_equipment_slot(0) }, 1);
+            assert_eq!(chosen_slot(1), 1, "a remembered melee weapon is not used for a later action");
+            stage_selection([w, m, 0, 0, 0, 0, 0, 0], &[]);
+            remember(0, [1, 0, 0], 1);
+            assert_eq!(unsafe { select_equipment_slot(0) }, 1);
+            assert_eq!(chosen_slot(0), 1, "a remembered melee weapon is fine for the first action");
+            // the memory of the second unit lives three bytes further along
+            stage_selection([0; 8], &[]);
+            for slot in 0..8 { set_equipment(0, 1, slot, if slot == 5 || slot == 6 { w } else { 0 }); }
+            wr8(SCENE_SIDE + 1, 1);
+            wr32(BATTLE_STATE + 0x27A8, unit_addr(0, 1));
+            wr32(0x0203_3F38, unit_addr(0, 1));
+            remember(0, [0, 0, 0], 3);
+            remember(1, [6, 5, 0], 2);
+            assert_eq!(unsafe { select_equipment_slot(0) }, 1);
+            assert_eq!(chosen_slot(0), 6, "unit 1 uses its own remembered slots");
+            stage_selection([w, w, w, 0, 0, 0, 0, 0], &[]);
+            remember(1, [2, 2, 2], 3);
+            assert_eq!(unsafe { select_equipment_slot(0) }, 1);
+            assert_eq!(chosen_slot(0), 0, "other units' memories are not used");
+        }
+
+        #[test]
+        fn stepping_moves_to_the_next_usable_slot_and_wraps() {
+            let Some(_guard) = setup() else { return };
+            let (w, p) = (plain_weapon(), passive_item());
+            stage_selection([w, w, 0, w, p, 0, 0, w], &[]);
+            wr8(CHOSEN, 0);
+            assert_eq!(unsafe { select_equipment_slot(1) }, 1);
+            assert_eq!(chosen_slot(0), 1);
+            assert_eq!(unsafe { select_equipment_slot(1) }, 1);
+            assert_eq!(chosen_slot(0), 3, "empty slot 2 is skipped");
+            assert_eq!(unsafe { select_equipment_slot(1) }, 1);
+            assert_eq!(chosen_slot(0), 7, "passive slot 4 and empty slots are skipped");
+            assert_eq!(unsafe { select_equipment_slot(1) }, 1);
+            assert_eq!(chosen_slot(0), 0, "wraps past the last slot");
+            assert_eq!(unsafe { select_equipment_slot(0xFF) }, 1);
+            assert_eq!(chosen_slot(0), 7, "wraps below slot 0");
+            assert_eq!(unsafe { select_equipment_slot(0xFF) }, 1);
+            assert_eq!(chosen_slot(0), 3);
+            stage_selection([0, 0, 0, 0, 0, 0, 0, w], &[]);
+            wr8(CHOSEN, 7);
+            assert_eq!(unsafe { select_equipment_slot(1) }, 0, "the only usable slot is already chosen");
+            assert_eq!(chosen_slot(0), 7);
+            stage_selection([w, w, w, 0, 0, 0, 0, 0], &[0]);
+            wr8(CHOSEN + 1, 1);
+            assert_eq!(unsafe { select_equipment_slot(1) }, 1);
+            assert_eq!(chosen_slot(1), 2, "the slot chosen for the first action is skipped for later ones");
+            assert_eq!(unsafe { select_equipment_slot(1) }, 1);
+            assert_eq!(chosen_slot(1), 1, "slot 0 is used by the first action, so it wraps on to slot 1");
+            stage_selection([w, w, 0, 0, 0, 0, 0, 0], &[0]);
+            wr8(CHOSEN + 1, 1);
+            assert_eq!(unsafe { select_equipment_slot(1) }, 0, "no other free slot: back to the same one");
+            assert_eq!(chosen_slot(1), 1);
+        }
+
+        #[test]
+        fn stepping_stops_on_coming_back_round_to_the_starting_slot() {
+            let Some(_guard) = setup() else { return };
+            let (w, p) = (plain_weapon(), passive_item());
+            stage_selection([p, 0, 0, 0, 0, 0, 0, 0], &[]);
+            wr8(CHOSEN, 0);
+            assert_eq!(unsafe { select_equipment_slot(0xFF) }, 0, "no usable slot: the walk ends back at the unusable start");
+            assert_eq!(chosen_slot(0), 0);
+            stage_selection([w, 0, 0, 0, 0, 0, 0, 0], &[]);
+            wr8(CHOSEN, 3);
+            assert_eq!(unsafe { select_equipment_slot(1) }, 1);
+            assert_eq!(chosen_slot(0), 0, "from an empty slot the walk reaches the weapon");
+            stage_selection([p, 0, 0, 0, 0, 0, 0, w], &[]);
+            wr8(CHOSEN, 0);
+            assert_eq!(unsafe { select_equipment_slot(0xFF) }, 1);
+            assert_eq!(chosen_slot(0), 7);
+        }
     }
 }
