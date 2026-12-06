@@ -39,6 +39,7 @@ const DECOMP_M1_SOURCES: &[&str] = &[
     "battle/get_battle_scanline_window_phase.c",
     "battle/has_battle_action_candidates.c",
     "battle/initialize_enemy_battle_units_from_encounter.c",
+    "battle/initialize_player_battle_units.c",
     "battle/is_battle_animation_camera_ready.c",
     "battle/is_battle_background_shake_finished.c",
     "battle/is_battle_camera_transition_complete.c",

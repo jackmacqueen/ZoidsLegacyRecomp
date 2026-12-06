@@ -1498,5 +1498,277 @@ mod tests {
                 assert_eq!(motion_state(side, unit), 0, "side {side} stops at +-0x10000");
             }
         }
+
+        // ========================== InitializePlayerBattleUnits ==========================
+
+        const PLAYER_STATE: u32 = 0x0202_18E4;
+        const PLAYER_TEAM_SLOTS: u32 = PLAYER_STATE + 0x690C;
+        const PLAYER_PILOTS: u32 = PLAYER_STATE + 0x5A94;
+        const PLAYER_AUX_PILOTS: u32 = PLAYER_STATE + 0x67D4;
+        const PLAYER_NAME_RAM: u32 = 0x0202_1774;
+        const PLAYER_QUOTE_RAM: u32 = 0x0202_1786;
+        const BATTLE_RULE_WORD: u32 = 0x0202_F090;
+        const BATTLE_RULE_FLAGS_BYTE: u32 = 0x0203_055C;
+        const FIELD_TRANSPORT_MODEL: u32 = 0x0202_ECF4 + 2;
+        const PLAYER_UNIT_INDEX_TABLE: u32 = BATTLE_STATE + 0x2700;
+        const ORIGINAL_PARTY_SLOTS: u32 = BATTLE_STATE + 0xA31C;
+        const PARTY_NAMES: u32 = BATTLE_STATE + 0xA29C;
+        const PARTY_QUOTES: u32 = BATTLE_STATE + 0xA2C0;
+        const COMBINATION_OWNERS: u32 = 0x0203_7252;
+        const ZOID_BASE_TABLE: u32 = 0x087A_FCC4;
+        const PILOT_BASE_RECORDS: u32 = 0x087B_70E4;
+
+        const GUSTAV: u8 = 147;
+        const HOVER_CARGO: u8 = 148;
+        const WHALE_KING: u8 = 149;
+        const DRAGOON_NEST: u8 = 150;
+        const PASSIVE_ITEM: u16 = 101;
+        const PLAIN_ITEM: u16 = 1;
+
+        fn player_zoid(z_slot: u32) -> u32 { PLAYER_STATE + 4 + z_slot * 0x70 }
+
+        /// New game with the given `(model, palette, pilot, team_slot)` zoids; returns their stored slots.
+        /// A new game starts with one stored zoid on team slot 1, so the team is cleared first.
+        /// `add_player_zoid_with_pilot` returns 1 on success (not the slot); a new zoid is stored at
+        /// slot `stored_zoid_count` (1-based; the count lives at +1 of the player state).
+        fn setup_party(party: &[(u8, u8, u8, i32)]) -> Vec<u32> {
+            let mut slots = Vec::new();
+            unsafe { initialize_new_game_player_state() };
+            for i in 0..6 {
+                wr8(PLAYER_TEAM_SLOTS + i, 0);
+            }
+            for &(model, palette, pilot, team_slot) in party {
+                assert_eq!(unsafe { add_player_zoid_with_pilot(model, palette, pilot) }, 1, "adding zoid {model}");
+                let z_slot = rd8(PLAYER_STATE + 1) as u32; // slots are 1-based
+                assert_eq!(rd8(player_zoid(z_slot)), model, "zoid {model} stored in slot {z_slot}");
+                assert_ne!(unsafe { assign_zoid_to_player_team(team_slot, z_slot as i32) }, 0, "team slot {team_slot}");
+                slots.push(z_slot);
+            }
+            slots
+        }
+
+        fn dirty_battle_units() {
+            for off in 0..(8 * UNIT_STRIDE) {
+                wr8(BATTLE_STATE + off, 0xAA);
+            }
+        }
+
+        fn run_initialize_player_battle_units() {
+            unsafe { initialize_player_battle_units() }
+        }
+
+        fn unit_bytes(side: u32, slot: u32, from: u32, to: u32) -> Vec<u8> {
+            (from..to).map(|o| rd8(unit_addr(side, slot) + o)).collect()
+        }
+
+        fn s16_at(a: u32) -> i32 { rd16(a) as i16 as i32 }
+
+        #[test]
+        fn initialize_player_battle_units_copies_team_records() {
+            let Some(_guard) = setup() else { return };
+            let z = setup_party(&[(1, 0, 1, 0), (2, 1, 2, 2)]);
+            dirty_battle_units();
+            run_initialize_player_battle_units();
+
+            for (team_slot, &z_slot) in [0u32, 2].iter().zip(z.iter()) {
+                let record = player_zoid(z_slot);
+                let unit = unit_addr(0, *team_slot);
+                // Model, palette, pilot slot and form flags come straight from the stored record.
+                assert_eq!(unit_bytes(0, *team_slot, 0, 4), (0..4).map(|o| rd8(record + o)).collect::<Vec<_>>());
+                let pilot_slot = rd8(record + 2) as u32;
+                let pilot = PLAYER_PILOTS + pilot_slot * 0x40;
+                assert_eq!(
+                    unit_bytes(0, *team_slot, 0x70, 0xB0),
+                    (0..0x40).map(|o| rd8(pilot + o)).collect::<Vec<_>>(),
+                    "pilot record copy for team slot {team_slot}"
+                );
+                let aux_id = rd8(pilot + 0x31) as u32;
+                let expected_aux: Vec<u8> = if aux_id != 0 {
+                    (0..0x34).map(|o| rd8(PLAYER_AUX_PILOTS + aux_id * 0x34 + o)).collect()
+                } else {
+                    vec![0; 0x34]
+                };
+                assert_eq!(unit_bytes(0, *team_slot, 0xB0, 0xE4), expected_aux, "aux pilot for team slot {team_slot}");
+                // Starting EP is half of the recalculated maximum, rounded toward zero.
+                assert_eq!(s16_at(unit + 8), s16_at(unit + 0x3E) / 2, "ep for team slot {team_slot}");
+            }
+            assert_eq!(rd8(unit_addr(0, 0)), 1);
+            assert_eq!(rd8(unit_addr(0, 2)), 2);
+            assert_eq!(rd8(unit_addr(0, 2) + 1), 1, "palette variant");
+        }
+
+        #[test]
+        fn initialize_player_battle_units_clears_empty_team_slots() {
+            let Some(_guard) = setup() else { return };
+            setup_party(&[(1, 0, 1, 0)]);
+            dirty_battle_units();
+            run_initialize_player_battle_units();
+            for slot in 1..6 {
+                assert_eq!(rd8(unit_addr(0, slot)), 0, "empty slot {slot} has no model");
+                assert!(
+                    unit_bytes(0, slot, 0x70, 0xE4).iter().all(|&b| b == 0),
+                    "empty slot {slot} pilot and auxiliary pilot records are zeroed"
+                );
+            }
+        }
+
+        #[test]
+        fn initialize_player_battle_units_updates_bookkeeping_tables() {
+            let Some(_guard) = setup() else { return };
+            setup_party(&[(1, 0, 1, 0), (2, 0, 2, 3)]);
+            dirty_battle_units();
+            run_initialize_player_battle_units();
+            for i in 0..6u32 {
+                assert_eq!(rd8(PLAYER_UNIT_INDEX_TABLE + i), i as u8, "unit index table {i}");
+                assert_eq!(rd8(ORIGINAL_PARTY_SLOTS + i), rd8(PLAYER_TEAM_SLOTS + i), "original party slot {i}");
+                assert_eq!(rd8(COMBINATION_OWNERS + i), 0xFF, "combination owner {i}");
+            }
+            assert_ne!(rd8(ORIGINAL_PARTY_SLOTS), 0);
+            assert_eq!(rd8(ORIGINAL_PARTY_SLOTS + 1), 0, "empty team slot is remembered as empty");
+        }
+
+        #[test]
+        fn initialize_player_battle_units_resets_rewards_for_every_unit() {
+            let Some(_guard) = setup() else { return };
+            setup_party(&[(1, 0, 1, 0)]);
+            dirty_battle_units();
+            run_initialize_player_battle_units();
+            for slot in 0..8 {
+                let unit = unit_addr(0, slot);
+                assert_eq!(rd16(unit + 0x264), 0, "slot {slot} data264");
+                assert_eq!(rd32(unit + 0x268), 0, "slot {slot} experience reward");
+                assert_eq!(rd32(unit + 0x26C), 0, "slot {slot} money reward");
+                assert_eq!(rd16(unit + CURSOR_OFFSET), 0xAAAA, "slot {slot} effect cursor is left alone");
+            }
+        }
+
+        #[test]
+        fn initialize_player_battle_units_starts_at_full_hp_only_with_rule_flag() {
+            let Some(_guard) = setup() else { return };
+            let z = setup_party(&[(1, 0, 1, 0)]);
+            wr16(player_zoid(z[0]) + 6, 1); // current_hp
+            wr8(BATTLE_RULE_FLAGS_BYTE, 0);
+            run_initialize_player_battle_units();
+            assert_eq!(rd16(unit_addr(0, 0) + 6), 1, "keeps the stored HP normally");
+            wr8(BATTLE_RULE_FLAGS_BYTE, 1);
+            run_initialize_player_battle_units();
+            let unit = unit_addr(0, 0);
+            assert_eq!(rd16(unit + 6), rd16(unit + 0x3A), "HP starts at max_hp when the flag byte is 1");
+            assert!(rd16(unit + 0x3A) > 1);
+            wr8(BATTLE_RULE_FLAGS_BYTE, 0);
+        }
+
+        #[test]
+        fn initialize_player_battle_units_copies_party_name_and_quote() {
+            let Some(_guard) = setup() else { return };
+            setup_party(&[(1, 0, 1, 0)]);
+            for i in 0..9u32 {
+                wr16(PLAYER_NAME_RAM + i * 2, 0x1100 + i as u16);
+            }
+            for i in 0..23u32 {
+                wr16(PLAYER_QUOTE_RAM + i * 2, 0x2200 + i as u16);
+            }
+            for off in 0..0x80 {
+                wr8(PARTY_NAMES + off, 0xEE);
+            }
+            run_initialize_player_battle_units();
+            for i in 0..9u32 {
+                assert_eq!(rd16(PARTY_NAMES + i * 2), 0x1100 + i as u16, "name char {i}");
+            }
+            for i in 0..23u32 {
+                assert_eq!(rd16(PARTY_QUOTES + i * 2), 0x2200 + i as u16, "quote char {i}");
+            }
+        }
+
+        #[test]
+        fn initialize_player_battle_units_strips_passive_front_equipment_under_rule() {
+            let Some(_guard) = setup() else { return };
+            let z = setup_party(&[(1, 0, 1, 0)]);
+            let equipment_item = |i: u32| player_zoid(z[0]) + 0x50 + i * 4 + 2;
+            let rule_bit = 1u32 << 17; // BATTLE_RULE_EQUIPMENT_SLOTS_4_TO_7_ONLY
+            for (slot, item) in [(0u32, PASSIVE_ITEM), (1, PASSIVE_ITEM), (2, PLAIN_ITEM), (3, PASSIVE_ITEM)] {
+                wr16(equipment_item(slot), item);
+            }
+            wr32(BATTLE_RULE_WORD, 0);
+            run_initialize_player_battle_units();
+            let item_after = |i: u32| rd16(unit_addr(0, 0) + 0x50 + i * 4 + 2);
+            for slot in [0, 1, 3] {
+                assert_eq!(item_after(slot), PASSIVE_ITEM, "no rule: nothing stripped from slot {slot}");
+            }
+            let back_slots_before: Vec<u16> = (4..8).map(item_after).collect();
+            wr32(BATTLE_RULE_WORD, rule_bit);
+            run_initialize_player_battle_units();
+            for slot in [0, 1, 3] {
+                assert_eq!(item_after(slot), 0, "passive item in front slot {slot} is removed");
+            }
+            assert_eq!(item_after(2), PLAIN_ITEM, "non-passive item stays");
+            assert_eq!(
+                (4..8).map(item_after).collect::<Vec<u16>>(),
+                back_slots_before,
+                "slots 4-7 are not affected by the rule"
+            );
+            wr32(BATTLE_RULE_WORD, 0);
+        }
+
+        #[test]
+        fn initialize_player_battle_units_builds_whale_king_transport() {
+            let Some(_guard) = setup() else { return };
+            let z = setup_party(&[(1, 0, 1, 0), (2, 0, 2, 2)]);
+            dirty_battle_units();
+            run_initialize_player_battle_units();
+            let unit = unit_addr(0, 7);
+            assert_eq!(rd8(unit), WHALE_KING);
+            assert_eq!(rd8(unit + 1), 0, "palette variant");
+            assert_eq!(rd8(unit + 2), 7, "definition id is the unit index");
+            assert_eq!(rd8(unit + 3), 0, "form flags");
+            // Equipment comes from the zoid base record: 8 words at record + 0x18.
+            let base = ZOID_BASE_TABLE + WHALE_KING as u32 * 0x38 + 0x18;
+            assert_eq!(unit_bytes(0, 7, 0x50, 0x70), (0..32).map(|o| rd8(base + o)).collect::<Vec<_>>());
+            // Pilot comes from the pilot base record table.
+            let def = PILOT_BASE_RECORDS + 7 * 16;
+            assert_eq!(rd8(unit + 0x70), 0x64, "active pilot id");
+            assert_eq!(rd8(unit + 0xA0), rd8(def), "pilot level");
+            assert_eq!(rd8(unit + 0xA1), 0, "no auxiliary pilot");
+            for (i, off) in (4..14).step_by(2).enumerate() {
+                assert_eq!(rd16(unit + 0xA4 + i as u32 * 2), rd16(def + off), "pilot bonus {i}");
+            }
+            assert!(unit_bytes(0, 7, 0xB0, 0xE4).iter().all(|&b| b == 0), "auxiliary pilot cleared");
+            // HP and EP reuse the last stored team zoid (team slot 2): hp = max_hp, ep = max_ep / 2.
+            let last = player_zoid(z[1]);
+            assert_eq!(rd16(unit + 6), rd16(last + 0x3A));
+            assert_eq!(s16_at(unit + 8), s16_at(last + 0x3E) / 2);
+        }
+
+        #[test]
+        fn initialize_player_battle_units_picks_field_transport_model() {
+            let Some(_guard) = setup() else { return };
+            setup_party(&[(1, 0, 1, 0)]);
+            // Field actor model -> battle transport model; unknown models fall back to Gustav.
+            let cases: [(u8, u8); 5] = [(0x69, GUSTAV), (0x6A, HOVER_CARGO), (0x6B, DRAGOON_NEST), (0x6C, DRAGOON_NEST), (0x00, GUSTAV)];
+            for (actor_model, expected) in cases {
+                wr8(FIELD_TRANSPORT_MODEL, actor_model);
+                run_initialize_player_battle_units();
+                let unit = unit_addr(0, 6);
+                assert_eq!(rd8(unit), expected, "actor model {actor_model:#x}");
+                assert_eq!(rd8(unit + 2), 6, "definition id for actor model {actor_model:#x}");
+                assert_eq!(rd8(unit + 0x70), 0x64);
+                assert_eq!(rd8(unit + 0xA0), rd8(PILOT_BASE_RECORDS + 6 * 16), "pilot level uses definition 6");
+            }
+        }
+
+        #[test]
+        fn initialize_player_battle_units_empty_party_gives_transports_no_hp() {
+            let Some(_guard) = setup() else { return };
+            setup_party(&[]);
+            dirty_battle_units();
+            run_initialize_player_battle_units();
+            for slot in 0..6 {
+                assert_eq!(rd8(unit_addr(0, slot)), 0, "slot {slot}");
+            }
+            for slot in [6, 7] {
+                assert_eq!(rd16(unit_addr(0, slot) + 6), 0, "transport {slot} hp");
+                assert_eq!(rd16(unit_addr(0, slot) + 8), 0, "transport {slot} ep");
+            }
+        }
     }
 }

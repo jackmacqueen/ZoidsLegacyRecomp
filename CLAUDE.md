@@ -12,7 +12,7 @@ Read `DESHIMMING_GUIDE.md` for the full breakdown of which shims stay permanentl
 
 ### Current Shim Status
 - `native_shims/field_shims.c` — **Done** (file deleted).
-- `native_shims/battle_shims.c` — **4 remaining**: `CalculateBattleHitRate`, `CalculateBattleDamage`, `InitializePlayerBattleUnits`, `RunBattle`. Already de-shimmed (real decomp C): `ApplyBattleEquipmentEffects`, `CreateBattleUnitSprites`, `ConfigureBattleUnitSprites`, `UpdateBattleUnitSpriteMotion`, `StartBattleCameraTransition`.
+- `native_shims/battle_shims.c` — **3 remaining**: `CalculateBattleHitRate`, `CalculateBattleDamage`, `RunBattle`. Already de-shimmed (real decomp C): `InitializePlayerBattleUnits`, `ApplyBattleEquipmentEffects`, `CreateBattleUnitSprites`, `ConfigureBattleUnitSprites`, `UpdateBattleUnitSpriteMotion`, `StartBattleCameraTransition`.
 - `native_shims/pause_menu_shims.c` — **8 remaining**: `RunRecoveryItemMenu`, `DrawEquipmentStats`, `ShowZoidModelStatsAndEquipment`, `RunZoidDataMenu`, `RunPlayerEquipmentMenu`, `RunPlayerPilotAssignmentMenu`, `RunPlayerTeamFormationMenu`, `RunPauseMenu`.
 - `native_shims/shop_shims.c` — **7 remaining**: `RunItemShop`, `RunEquipmentShop`, `RunDestroyedZoidRepairMenu`, `RunZoidDevelopmentMenu`, `RunZoidSaleMenu`, `RunZoidCauDevelopmentMenu`, `RunZoidCustomizationMenu`.
 - **Keep permanently (do NOT de-shim):** `native_bridge.c`, `bios_shims.c`, `task_scheduler.c`, `audio_stubs.c`, `sram_and_menus.c`, and the hardware/64-bit ABI bridges in `native_overrides.c`.
@@ -22,6 +22,9 @@ Remaining `RunBattle` dependencies to migrate (see `vendor/ZoidsLegacyDecomp/src
 - **Clean/medium-sized next targets:** `UpdateBattleRoundEffects` (`func_080BF858`), `UpdateBattleUnitTurnEffects` (`func_080BF984`), `RemoveBattleAttackEffects` (`func_080BFA4C`), `PresentQueuedBattleEffectResults` (`battle/present_queued_battle_effect_results.c`, `func_080C5DB4`).
 - **Harder / `.macro`-heavy targets:** `BuildBattleEquipmentStats` (`battle/build_battle_equipment_stats.c`, `func_080E8C90` — also unblocks `CalculateBattleDamage` and `SelectPlayerBattleDeckCommand`), `BuildBattleActionChoices` (`battle/build_battle_action_choices.c`, `func_080E8554`), `SelectPlayerBattleDeckCommand` (`battle/deck_commands/select_player_battle_deck_command.c`, `func_080C1414`), `ShowBattleUnitStatusViewer` (`battle/show_battle_unit_status_viewer.c`, `func_080C8538`), `RollBattleActionOutcomes` (`battle/roll_battle_action_outcomes.c`, `func_080E9998`), `ApplyBattleAuxiliaryPilotEffects` (`battle/apply_battle_auxiliary_pilot_effects.c`, `func_080EA408`), `ProcessBattleOutcomeAndRewards` (`battle/process_battle_outcome_and_rewards.c`, `func_080C7190`).
 - **Link-mode stubs in `RunBattle`:** `StopLinkConnection` (`func_0809AEA0`), `BeginLinkSend` (`func_0809AEC0`), `PollLinkSend` (`func_0809AEF4`), `BeginLinkReceive` (`func_0809B00C`), `PollLinkReceive` (`func_0809B040`), `WriteSaveBlock6` (`func_08094110`).
+
+### Known stubs that real battle code calls
+- `UpdatePilotAbilities` (`func_080E705C`) is still a no-op stub in `sram_and_menus.c` (the decomp is `zoids/update_pilot_abilities.c`, not yet compiled). `InitializePlayerBattleUnits` calls it for the transport units, so their pilot ability tables stay empty until it is ported.
 
 ### Already ported (no shim existed)
 - `AddBattleEffect` (`func_080BE65C`) and `RemoveBattleUnitFromTurnOrder` (`func_080C02B4`) are now compiled from the decomp.
@@ -42,7 +45,7 @@ Run after every batch:
 cargo test
 ```
 - `.cargo/config.toml` sets `ZOIDS_STRICT_CALLBACKS = "1"` by default.
-- `build.rs` must pass `run_static_porting_checks()` with zero warnings, and all 42 tests (`ppu::tests::*`, `ffi::tests::*`, and `ffi::tests::battle_c::*`) must pass.
+- `build.rs` must pass `run_static_porting_checks()` with zero warnings, and all 52 tests (`ppu::tests::*`, `ffi::tests::*`, and `ffi::tests::battle_c::*`) must pass.
 - `ffi::tests::battle_c::*` (in `src/ffi.rs`) call the ported battle C directly through FFI by `func_08...` alias and poke/read GBA memory at its real fixed addresses (RAM, ROM, sprites). When you port a function, add tests there; a good check is to mutate the C and confirm a test fails (beware equivalent mutants). They `return` early if no ROM is loaded, so a missing `ZoidsLegacy.gba` makes them pass vacuously.
 - Known open question: `AddBattleEffect`'s slot scan can reach index 32 (one past `effects[]`) because it wraps only when `slot > 0x1F`; the C matches the m2c output but is untested for a full table.
 

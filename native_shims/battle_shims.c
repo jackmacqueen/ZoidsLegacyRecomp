@@ -118,36 +118,7 @@ s16 CalculateBattleDamage(u32 eq_stats_addr, u32 atk_side, u32 atk_slot, u32 def
     return (s16)dmg;
 }
 
-void InitializePlayerBattleUnits(void) asm("func_080E9128");
-void InitializePlayerBattleUnits(void) {
-    const u8 *team_slots = (const u8 *)GBA_PTR(0x020218E4u + 0x690Cu);
-    u8 *battle_units = (u8 *)GBA_PTR(0x02034B4Cu);
-    for (u8 slot = 0; slot < 6u; slot++) {
-        u8 *bu = battle_units + (u32)slot * 0x270u;
-        for (u32 i = 0; i < 0x270u; i++) bu[i] = 0u;
-        u8 z_slot = team_slots[slot];
-        if (z_slot == 0u) continue;
-        const u8 *pz = (const u8 *)GBA_PTR(0x020218E8u + (u32)z_slot * 0x70u);
-        if (*(const u16 *)(pz + 4u) & 8u) continue; /* destroyed */
-        bu[0] = pz[0]; /* zoid_id */
-        bu[1] = pz[1]; /* palette_variant */
-        bu[2] = pz[2]; /* pilot_slot */
-        *(u16 *)(bu + 4u) = 1u; /* active */
-        *(u16 *)(bu + 6u) = *(const u16 *)(pz + 6u); /* hp */
-        *(u16 *)(bu + 0x3Au) = *(const u16 *)(pz + 0x3Au); /* max_hp */
-        *(u16 *)(bu + 0x3Eu) = *(const u16 *)(pz + 0x3Eu); /* max_ep */
-        *(u16 *)(bu + 8u) = *(const u16 *)(pz + 0x3Eu); /* ep = max_ep */
-        *(s16 *)(bu + 0x12u) = (s16)pz[0x39u]; /* level */
-        CopyBytes(bu + 0x50u, pz + 0x50u, 32); /* 8 equipment slots */
-        u8 p_slot = pz[2];
-        if (p_slot != 0u) {
-            const u8 *pp = (const u8 *)GBA_PTR(0x02027378u + ((u32)p_slot << 6));
-            CopyBytes(bu + 0x70u, pp, 0x40); /* full 64-byte pilot record */
-        }
-        ApplyBattlePassiveEquipmentEffects(0u, slot);
-        RecalculateBattleUnitStats(0u, slot);
-    }
-}
+extern void InitializePlayerBattleUnits(void) asm("func_080E9128");
 
 extern void BuildBattleActionCandidates(void) asm("func_080CA238");
 
