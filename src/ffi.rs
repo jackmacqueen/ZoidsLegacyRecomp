@@ -4756,5 +4756,417 @@ mod tests {
             unsafe { reset_zoid_equipment_animation() };
             assert_eq!((rd8(EQUIP_SLOT), equip_state()), (0xFF, (0, 1)));
         }
+
+        // ---- animation script / per-frame update / backgrounds / groups ----
+        unsafe extern "C" {
+            #[link_name = "func_080D1090"]
+            fn update_animation_script();
+            #[link_name = "func_080D1B78"]
+            fn update_animation();
+            #[link_name = "func_080D18F0"]
+            fn update_speed_line_background();
+            #[link_name = "func_080D1A24"]
+            fn speed_line_ready() -> i32;
+            #[link_name = "func_080D1A44"]
+            fn update_background_slide();
+            #[link_name = "func_080D1B58"]
+            fn background_slide_finished() -> i32;
+            #[link_name = "func_080E083C"]
+            fn create_animation_group(zoid: u32, kind: u32, x: u32, y: u32, flags: i32) -> u32;
+        }
+        const SPEED_LINE_FRAME: u32 = 0x0203_4860;
+        const SLIDE_FRAME: u32 = 0x0203_4861;
+        const SCENE_SIDE: u32 = 0x0203_3F36;
+        const FINISH_DELAY: u32 = 0x0203_4050;
+        const HELD_BUTTONS: u32 = 0x0300_000C;
+        const FIELD_EVENT_ACTIVE: u32 = 0x0203_0664;
+        const BLEND_CONTROL: u32 = 0x0300_004E;
+        const BLEND_LEVEL: u32 = 0x0300_0050;
+        const DISPLAY_CONTROL: u32 = 0x0300_004C;
+
+        /// Writes a script of (delay, x, y, priority) commands at ANIM_SCRATCH + 0x800 and points the state at it.
+        fn load_script(cmds: &[(i16, u16, u16, u16)]) -> u32 {
+            let base = ANIM_SCRATCH + 0x800;
+            for (i, c) in cmds.iter().enumerate() {
+                let a = base + i as u32 * 8;
+                wr16(a, c.0 as u16); wr16(a + 2, c.1); wr16(a + 4, c.2); wr16(a + 6, c.3);
+            }
+            wr32(ANIM_STATE + 0x10, base);
+            wr32(ANIM_STATE + 0x14, base);
+            base
+        }
+        fn clear_anim_state() {
+            unsafe { clear_sprite_pools() };
+            for i in 0..0x60 { wr8(ANIM_STATE + i, 0); }
+            wr8(ANIM_STATE, 1);
+        }
+
+        #[test]
+        fn a_finished_script_with_no_groups_left_marks_the_animation_finished() {
+            let Some(_guard) = setup() else { return };
+            clear_anim_state();
+            load_script(&[(-1, 0, 0, 0)]);
+            unsafe { update_animation_script() };
+            assert_eq!(rd8(ANIM_STATE), 2);
+            clear_anim_state();
+            load_script(&[(-1, 0, 0, 0)]);
+            wr32(ANIM_STATE + 0x20 + 15 * 4, ANIM_SCRATCH + 0x900);
+            wr32(ANIM_SCRATCH + 0x900, 1);
+            unsafe { update_animation_script() };
+            assert_eq!(rd8(ANIM_STATE), 1, "a live group in the last slot keeps it running");
+            assert_eq!(rd32(ANIM_STATE + 0x20 + 15 * 4), ANIM_SCRATCH + 0x900);
+            wr32(ANIM_SCRATCH + 0x900, 0xFFFF_FFFE);
+            unsafe { update_animation_script() };
+            assert_eq!(rd32(ANIM_STATE + 0x20 + 15 * 4), 0, "a group whose active bit is clear is forgotten");
+            assert_eq!(rd8(ANIM_STATE), 2, "and then the animation finishes");
+        }
+
+        #[test]
+        fn the_script_delay_counts_down_before_the_next_command_runs() {
+            let Some(_guard) = setup() else { return };
+            clear_anim_state();
+            let base = load_script(&[(0, 0, 0, 0), (-1, 0, 0, 0)]);
+            wr16(ANIM_STATE + 0x1C, 3);
+            wr8(ANIM_STATE + 0xE, 7);
+            unsafe { update_animation_script() };
+            assert_eq!(rd16(ANIM_STATE + 0x1C), 2);
+            assert_eq!(rd32(ANIM_STATE + 0x10), base, "the cursor has not moved");
+            assert_eq!(rd8(ANIM_STATE + 0xE), 7);
+            assert_eq!(rd8(ANIM_STATE), 1);
+        }
+
+        #[test]
+        fn a_script_command_spawns_a_group_and_sets_the_delay() {
+            let Some(_guard) = setup() else { return };
+            clear_anim_state();
+            let base = load_script(&[(5, 10, 20, 1), (-1, 0, 0, 0)]);
+            wr16(ANIM_STATE + 6, 100);
+            wr16(ANIM_STATE + 8, 200);
+            wr16(ANIM_STATE + 0xA, 0x40);
+            wr8(ANIM_STATE + 5, 0);
+            unsafe { update_animation_script() };
+            let group = rd32(ANIM_STATE + 0x20);
+            assert_ne!(group, 0, "the first free slot receives the group");
+            assert_eq!(rd32(ANIM_STATE + 0x24), 0);
+            assert_eq!((rd32(group + 4) as i32, rd32(group + 8) as i32), (110, 220), "screen anchor: command + offset");
+            assert_eq!(rd16(ANIM_STATE + 0x1C), 5, "the delay is not counted down on the frame the script ends");
+            assert_eq!(rd32(ANIM_STATE + 0x10), base + 8);
+            assert_eq!(rd8(ANIM_STATE + 0xE), 1);
+            assert_eq!(rd32(group + 0xA8), (1 << 6) + 0x40, "sprite flags are (priority << 6) + the state's flags");
+        }
+
+        #[test]
+        fn a_second_command_goes_in_the_next_free_slot() {
+            let Some(_guard) = setup() else { return };
+            clear_anim_state();
+            load_script(&[(0, 1, 1, 0), (0, 2, 2, 0), (9, 3, 3, 0), (-1, 0, 0, 0)]);
+            unsafe { update_animation_script() };
+            let slots: Vec<u32> = (0..4).map(|i| rd32(ANIM_STATE + 0x20 + i * 4)).collect();
+            assert!(slots[0] != 0 && slots[1] != 0 && slots[2] != 0 && slots[3] == 0, "{slots:?}");
+            assert_eq!(rd8(ANIM_STATE + 0xE), 3, "commands with no delay run in the same frame");
+            assert_eq!(rd16(ANIM_STATE + 0x1C), 9, "the last command is followed by END, so no countdown");
+        }
+
+        #[test]
+        fn a_loop_command_repeats_until_its_count_then_falls_through() {
+            let Some(_guard) = setup() else { return };
+            clear_anim_state();
+            // command 0 spawns (delay 1), command 1 loops back twice
+            let base = load_script(&[(1, 0, 0, 0)]);
+            // a loop command is only 4 bytes: (-2, count), followed here by END
+            wr16(base + 8, 0xFFFE); wr16(base + 10, 2); wr16(base + 12, 0xFFFF);
+            unsafe { update_animation_script() }; // spawn, delay 1 -> 0 after countdown
+            assert_eq!((rd16(ANIM_STATE + 0x1C), rd32(ANIM_STATE + 0x10)), (0, base + 8));
+            unsafe { update_animation_script() }; // loop #1 jumps back, respawns
+            assert_eq!(rd16(ANIM_STATE + 0x1A), 1);
+            assert_eq!(rd8(ANIM_STATE + 0xE), 2);
+            assert_eq!(rd32(ANIM_STATE + 0x10), base + 8);
+            unsafe { update_animation_script() }; // loop #2 == count: falls through to END
+            assert_eq!(rd16(ANIM_STATE + 0x1A), 2);
+            assert_eq!(rd32(ANIM_STATE + 0x10), base + 12, "the loop command is 4 bytes, so it lands on the END command");
+            assert_eq!(rd8(ANIM_STATE + 0xE), 2);
+        }
+
+        #[test]
+        fn the_flash_projectile_callback_alternates_by_spawn_count() {
+            let Some(_guard) = setup() else { return };
+            for (spawns, expected) in [(0u8, 1u32), (1, 2), (2, 1), (5, 2)] {
+                clear_anim_state();
+                load_script(&[(0, 0, 0, 0), (-1, 0, 0, 0)]);
+                wr16(ANIM_STATE + 0x18, 1);
+                wr8(ANIM_STATE + 0xE, spawns);
+                unsafe { update_animation_script() };
+                let group = rd32(ANIM_STATE + 0x20);
+                let table = 0x087A_2D1Cu32 + expected * 8;
+                assert_eq!(rd32(group + 0xB0), rd32(table + 4), "init callback for kind {expected} (spawn {spawns})");
+            }
+        }
+
+        #[test]
+        fn the_tripled_callback_swaps_in_scene_specific_kinds_two_out_of_three_spawns() {
+            let Some(_guard) = setup() else { return };
+            for (scene, spawns, expected) in [(0u8, 0u8, 0x5Fu32), (0, 1, 0x61), (0xD, 1, 0x60), (0xD, 3, 0x5F), (0xD, 2, 0x60), (0, 4, 0x61)] {
+                clear_anim_state();
+                load_script(&[(0, 0, 0, 0), (-1, 0, 0, 0)]);
+                wr16(ANIM_STATE + 0x18, 0x5F);
+                wr8(ANIM_STATE + 0xE, spawns);
+                wr8(BATTLE_SETUP + 2, scene);
+                unsafe { update_animation_script() };
+                let group = rd32(ANIM_STATE + 0x20);
+                assert_eq!(rd32(group + 0xAC), rd32(0x087A_2D1C + expected * 8), "scene {scene} spawn {spawns}");
+            }
+        }
+
+        // ---- per-frame update ----
+        #[test]
+        fn skipping_an_animation_needs_the_b_button_and_no_field_event() {
+            let Some(_guard) = setup() else { return };
+            for (event, held, expected) in [(0u8, 2u16, 3u8), (0, 1, 1), (1, 2, 1), (2, 2, 3), (0, 3, 3)] {
+                clear_anim_state();
+                load_script(&[(-1, 0, 0, 0)]);
+                wr8(SPEED_LINE_FRAME, 5); // keeps the animation from running its script
+                wr8(FIELD_EVENT_ACTIVE, event);
+                wr16(HELD_BUTTONS, held);
+                unsafe { update_animation() };
+                assert_eq!(rd8(ANIM_STATE), expected, "event {event} held {held:#x}");
+            }
+            wr8(SPEED_LINE_FRAME, 0);
+            wr16(HELD_BUTTONS, 0);
+            wr8(FIELD_EVENT_ACTIVE, 0);
+        }
+
+        #[test]
+        fn an_idle_animation_is_never_skipped() {
+            let Some(_guard) = setup() else { return };
+            clear_anim_state();
+            wr8(ANIM_STATE, 0);
+            wr8(FIELD_EVENT_ACTIVE, 0);
+            wr16(HELD_BUTTONS, 2);
+            unsafe { update_animation() };
+            assert_eq!(rd8(ANIM_STATE), 0);
+            wr16(HELD_BUTTONS, 0);
+        }
+
+        #[test]
+        fn a_finished_animation_goes_idle_after_thirty_ready_frames() {
+            let Some(_guard) = setup() else { return };
+            wr8(FIELD_EVENT_ACTIVE, 0);
+            wr16(HELD_BUTTONS, 0);
+            wr8(SPEED_LINE_FRAME, 0);
+            wr8(SLIDE_FRAME, 0);
+            unsafe { reset_zoid_equipment_animation() };
+            clear_anim_state();
+            wr8(ANIM_STATE, 2);
+            load_script(&[(-1, 0, 0, 0)]);
+            wr32(FINISH_DELAY, 0);
+            for frame in 1..30 {
+                unsafe { update_animation() };
+                assert_eq!(rd32(FINISH_DELAY), frame);
+                assert_eq!(rd8(ANIM_STATE), 2, "frame {frame}");
+            }
+            unsafe { update_animation() };
+            assert_eq!(rd8(ANIM_STATE), 0, "the thirtieth frame ends it");
+        }
+
+        // ---- speed line and slide backgrounds ----
+        #[test]
+        fn the_speed_line_background_is_ready_only_outside_its_fade_in() {
+            let Some(_guard) = setup() else { return };
+            for (frame, ready) in [(0u8, 1), (1, 0), (0x10, 0), (0x20, 0), (0x21, 1), (0xFF, 1)] {
+                wr8(SPEED_LINE_FRAME, frame);
+                assert_eq!(unsafe { speed_line_ready() }, ready, "frame {frame:#x}");
+            }
+            wr8(SPEED_LINE_FRAME, 0);
+        }
+
+        #[test]
+        fn the_background_slide_is_finished_only_after_its_fade() {
+            let Some(_guard) = setup() else { return };
+            for (frame, done) in [(0u8, 1), (1, 0), (0x20, 0), (0x40, 0), (0x41, 1), (0xFF, 1)] {
+                wr8(SLIDE_FRAME, frame);
+                assert_eq!(unsafe { background_slide_finished() }, done, "frame {frame:#x}");
+            }
+            wr8(SLIDE_FRAME, 0);
+        }
+
+        #[test]
+        fn the_speed_line_background_fades_in_and_scrolls() {
+            let Some(_guard) = setup() else { return };
+            wr8(SCENE_SIDE, 0);
+            wr32(CAMERA_SCROLL + 8, 0);
+            wr8(SPEED_LINE_FRAME, 0);
+            unsafe { update_speed_line_background() };
+            assert_eq!(rd8(SPEED_LINE_FRAME), 0, "off stays off");
+            assert_eq!(rd32(CAMERA_SCROLL + 8), 0);
+            wr8(SPEED_LINE_FRAME, 1);
+            wr16(DISPLAY_CONTROL, 0);
+            unsafe { update_speed_line_background() };
+            assert_eq!(rd8(SPEED_LINE_FRAME), 2);
+            assert_eq!(rd16(DISPLAY_CONTROL), 0x200);
+            assert_eq!((rd16(BLEND_CONTROL), rd16(BLEND_LEVEL)), (0x442, 0x1000));
+            assert_eq!(rd16(0x0400_000A), 0x170B);
+            assert_eq!(rd32(CAMERA_SCROLL + 8), 0, "frame 1 returns before scrolling");
+            wr8(SPEED_LINE_FRAME, 6);
+            unsafe { update_speed_line_background() };
+            assert_eq!(rd16(BLEND_LEVEL), ((0x20 - 6) / 2) << 8 | 3);
+            assert_eq!(rd8(SPEED_LINE_FRAME), 7);
+            assert_eq!(rd32(CAMERA_SCROLL + 8) as i32, -0x1000, "left-facing side scrolls left");
+            wr8(SCENE_SIDE, 1);
+            wr8(SPEED_LINE_FRAME, 7);
+            unsafe { update_speed_line_background() };
+            assert_eq!(rd32(CAMERA_SCROLL + 8) as i32, 0, "right-facing side scrolls right");
+            wr16(DISPLAY_CONTROL, 0xFFFF);
+            wr8(SPEED_LINE_FRAME, 0x20);
+            unsafe { update_speed_line_background() };
+            assert_eq!((rd16(BLEND_CONTROL), rd16(BLEND_LEVEL)), (0x740, 0x810));
+            assert_eq!(rd16(DISPLAY_CONTROL), 0xFBFF);
+            assert_eq!(rd8(SPEED_LINE_FRAME), 0x21);
+            wr8(SPEED_LINE_FRAME, 0x21);
+            wr16(BLEND_LEVEL, 0x1234);
+            unsafe { update_speed_line_background() };
+            assert_eq!(rd8(SPEED_LINE_FRAME), 0x21, "after the fade the counter holds");
+            assert_eq!(rd16(BLEND_LEVEL), 0x1234);
+            wr8(SPEED_LINE_FRAME, 0);
+        }
+
+        #[test]
+        fn the_background_slide_fades_in_then_out_while_drifting() {
+            let Some(_guard) = setup() else { return };
+            wr8(SCENE_SIDE, 0);
+            wr8(SLIDE_FRAME, 0);
+            wr32(CAMERA_SCROLL + 8, 0x77);
+            unsafe { update_background_slide() };
+            assert_eq!(rd32(CAMERA_SCROLL + 8), 0x77);
+            wr32(CAMERA_SCROLL, 0x1234);
+            wr32(CAMERA_SCROLL + 4, 0x5678);
+            wr16(DISPLAY_CONTROL, 0);
+            wr8(SLIDE_FRAME, 1);
+            unsafe { update_background_slide() };
+            assert_eq!((rd32(CAMERA_SCROLL + 8), rd32(CAMERA_SCROLL + 12)), (0x1234, 0x5678));
+            assert_eq!(rd16(BLEND_CONTROL), 0x641);
+            assert_eq!(rd16(DISPLAY_CONTROL), 0x200);
+            assert_eq!(rd16(BLEND_LEVEL), 0x10, "frame 1: 1/2 = 0");
+            assert_eq!(rd8(SLIDE_FRAME), 2);
+            wr8(SLIDE_FRAME, 0x10);
+            unsafe { update_background_slide() };
+            assert_eq!(rd16(BLEND_LEVEL), 0x810 & 0 | (8 << 8) | 0x10);
+            assert_eq!(rd32(CAMERA_SCROLL + 8), 0x1234, "no drift during the fade in");
+            wr8(SLIDE_FRAME, 0x20);
+            unsafe { update_background_slide() };
+            assert_eq!(rd8(SLIDE_FRAME), 0x21, "frame 0x20 only advances");
+            wr8(SLIDE_FRAME, 0x30);
+            unsafe { update_background_slide() };
+            assert_eq!(rd16(BLEND_LEVEL), (8 << 8) | 0x10);
+            assert_eq!(rd32(CAMERA_SCROLL + 8) as i32, 0x1234 - 0x800, "left side drifts left");
+            wr8(SCENE_SIDE, 1);
+            wr8(SLIDE_FRAME, 0x30);
+            unsafe { update_background_slide() };
+            assert_eq!(rd32(CAMERA_SCROLL + 8) as i32, 0x1234, "right side drifts right");
+            wr32(CAMERA_SCROLL + 8, 0xFFFF);
+            wr8(SLIDE_FRAME, 0x30);
+            unsafe { update_background_slide() };
+            assert_eq!(rd32(CAMERA_SCROLL + 8), 0x1_07FF, "right drift continues up to 0xFFFF");
+            wr32(CAMERA_SCROLL + 8, 0x1_0000);
+            wr8(SLIDE_FRAME, 0x30);
+            unsafe { update_background_slide() };
+            assert_eq!(rd32(CAMERA_SCROLL + 8), 0x1_0000, "and stops past it");
+            wr8(SCENE_SIDE, 0);
+            wr32(CAMERA_SCROLL + 8, (-0xFFFFi32) as u32);
+            wr8(SLIDE_FRAME, 0x30);
+            unsafe { update_background_slide() };
+            assert_eq!(rd32(CAMERA_SCROLL + 8) as i32, -0xFFFF - 0x800);
+            wr32(CAMERA_SCROLL + 8, (-0x10000i32) as u32);
+            wr8(SLIDE_FRAME, 0x30);
+            unsafe { update_background_slide() };
+            assert_eq!(rd32(CAMERA_SCROLL + 8) as i32, -0x10000, "left drift stops at -0x10000");
+            wr16(DISPLAY_CONTROL, 0xFFFF);
+            wr8(SLIDE_FRAME, 0x40);
+            unsafe { update_background_slide() };
+            assert_eq!((rd16(BLEND_CONTROL), rd16(BLEND_LEVEL)), (0x740, 0x810));
+            assert_eq!(rd16(DISPLAY_CONTROL), 0xFDFF);
+            assert_eq!(rd8(SLIDE_FRAME), 0x41);
+            unsafe { update_background_slide() };
+            assert_eq!(rd8(SLIDE_FRAME), 0x41, "finished");
+            wr8(SLIDE_FRAME, 0);
+        }
+
+        // ---- group anchors ----
+        const ZOID_SCROLL_X: u32 = 0x0203_4034;
+        fn anchor_group(anchor: u8, zoid: u32, slot: u8, x: i16, y: i16) -> (i32, i32) {
+            wr8(ANIM_STATE + 5, anchor);
+            wr8(ANIM_STATE + 2, zoid as u8);
+            wr8(ANIM_STATE + 3, slot);
+            let g = unsafe { create_animation_group(zoid, 0, x as u16 as u32, y as u16 as u32, 0) };
+            (rd32(g + 4) as i32, rd32(g + 8) as i32)
+        }
+
+        #[test]
+        fn animation_groups_are_positioned_relative_to_their_anchor() {
+            let Some(_guard) = setup() else { return };
+            clear_anim_state();
+            wr32(ZOID_SCROLL_X, 0x2_5000);          // /0x100 = 0x250
+            wr32(CAMERA_SCROLL + 4, 0x1_8000);      // /0x100 = 0x180
+            assert_eq!(anchor_group(0, 3, 1, 10, -20), (10, -20));
+            assert_eq!(anchor_group(4, 3, 1, 1000, 500), (1000 - 0x250, 500 - 0x180));
+            let eq = |z: u32, s: u32, k: u32| rd16(0x087E_C38C + (z * 16 + s * 2 + k) * 2) as i16 as i32;
+            assert_eq!(anchor_group(8, 3, 2, 10, 20), (10 + eq(3, 2, 0) - 0x250, 20 + eq(3, 2, 1) - 0x180));
+            for p in 0..6u32 {
+                let tbl = |z: u32, k: u32| rd16(0x087E_B08C + (z * 16 + p * 2 + k) * 2) as i16 as i32;
+                assert_eq!(anchor_group(12 + 4 * p as u8, 5, 0, 7, -9), (7 + tbl(5, 0) - 0x250, -9 + tbl(5, 1) - 0x180), "point {p}");
+            }
+            wr32(ZOID_SCROLL_X, (-0x2_5000i32) as u32);
+            assert_eq!(anchor_group(4, 3, 1, 0, 0).0, 0x250, "scroll is divided toward zero and subtracted");
+        }
+
+        #[test]
+        fn animation_groups_store_their_sprite_flags_and_pick_callbacks_by_kind() {
+            let Some(_guard) = setup() else { return };
+            clear_anim_state();
+            wr8(ANIM_STATE + 5, 0);
+            let g = unsafe { create_animation_group(0, 9, 0, 0, 0x1C0) };
+            assert_eq!(rd32(g + 0xAC), rd32(0x087A_2D1C + 9 * 8));
+            assert_eq!(rd32(g + 0xB0), rd32(0x087A_2D1C + 9 * 8 + 4));
+            assert_eq!(rd32(g + 0xA8), 0x1C0, "sprite flags");
+            wr8(ANIM_STATE + 1, 0);
+            let a = unsafe { create_animation_group(0, 0, 0, 0, 0) };
+            wr8(ANIM_STATE + 1, 1);
+            let b = unsafe { create_animation_group(0, 0, 0, 0, 0) };
+            assert_eq!(rd32(a) & 2, 0, "side 0 is not reversed");
+            assert_eq!(rd32(b) & 2, 2, "any other side is");
+        }
+
+        #[test]
+        fn all_sixteen_group_slots_can_be_used_and_extra_groups_are_dropped() {
+            let Some(_guard) = setup() else { return };
+            clear_anim_state();
+            let cmds: Vec<(i16, u16, u16, u16)> = (0..17).map(|i| (0, i, 0, 0)).chain([(-1, 0, 0, 0)]).collect();
+            load_script(&cmds);
+            unsafe { clear_sprite_pools() };
+            unsafe { update_animation_script() };
+            // 16 sprite groups exist at most, so the 17th creation fails; only check the state slots
+            let used = (0..16).filter(|&i| rd32(ANIM_STATE + 0x20 + i * 4) != 0).count();
+            assert_eq!(used, 16);
+        }
+
+        #[test]
+        fn mirrored_tilemaps_reverse_each_row_and_flip_every_tile() {
+            let Some(_guard) = setup() else { return };
+            unsafe extern "C" {
+                #[link_name = "func_0809AC30"]
+                fn load_mirrored_bg_tilemap(map: i32, block: u8, mirrored: i32, work: i32);
+            }
+            let (plain, mirrored) = (0x0600_0000u32 + 0x17 * 0x800, 0x0600_0000u32 + 0x18 * 0x800);
+            for i in 0..0x400 { wr16(plain + i * 2, 0); wr16(mirrored + i * 2, 0); }
+            unsafe {
+                load_mirrored_bg_tilemap(0x0810_8DD0, 0x17, 0, 0x0203_0000);
+                load_mirrored_bg_tilemap(0x0810_8DD0, 0x18, 1, 0x0203_0000);
+            }
+            assert!((0..0x400).any(|i| rd16(plain + i * 2) != 0), "the plain map has content");
+            for row in 0..32u32 {
+                for col in 0..32u32 {
+                    assert_eq!(rd16(mirrored + (row * 32 + col) * 2), rd16(plain + (row * 32 + 31 - col) * 2) ^ 0x400, "row {row} col {col}");
+                }
+            }
+        }
     }
 }
