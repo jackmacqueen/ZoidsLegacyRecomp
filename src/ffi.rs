@@ -5342,5 +5342,216 @@ mod tests {
                 }
             }
         }
+
+        // ---- selection cursors ----
+        unsafe extern "C" {
+            #[link_name = "func_080CC1E8"]
+            fn create_cursor_sprites();
+            #[link_name = "func_080CC2E4"]
+            fn set_cursor_mode(mode: u8);
+            #[link_name = "func_080CC8B0"]
+            fn update_cursor_sprites();
+            #[link_name = "func_080CC9F0"]
+            fn destroy_cursor_sprites();
+            #[link_name = "func_080CCA14"]
+            fn show_cursor_sprites();
+            #[link_name = "func_080CCA40"]
+            fn hide_cursor_sprites();
+            #[link_name = "func_080CC400"]
+            fn move_cursor_to(slot: u8, x: i16, y: i16);
+            #[link_name = "func_080CC44C"]
+            fn position_equipment_cursor();
+        }
+        const CURSOR_SPRITES: u32 = 0x0203_3F58;
+        const CURSOR_START: u32 = 0x0203_3F74;
+        const CURSOR_TARGET: u32 = 0x0203_3F90;
+        const CURSOR_PROGRESS: u32 = 0x0203_3FAC;
+        const CURSOR_MODE: u32 = 0x0203_3FB3;
+        const SELECTED_UNIT_POINTER: u32 = 0x0203_3F38;
+        const FAKE_SPRITES: u32 = 0x0203_0C00; // seven 0x40-byte stand-in sprites
+
+        fn fake_sprite(i: u32) -> u32 { FAKE_SPRITES + i * 0x40 }
+        fn setup_fake_cursors() {
+            for i in 0..7 {
+                wr32(CURSOR_SPRITES + i * 4, fake_sprite(i));
+                wr32(fake_sprite(i), 0);
+                wr16(fake_sprite(i) + 4, 0);
+                wr16(fake_sprite(i) + 6, 0);
+                wr16(CURSOR_START + i * 4, 0); wr16(CURSOR_START + i * 4 + 2, 0);
+                wr16(CURSOR_TARGET + i * 4, 0); wr16(CURSOR_TARGET + i * 4 + 2, 0);
+                wr8(CURSOR_PROGRESS + i, 0);
+            }
+            wr8(CURSOR_MODE, 0);
+        }
+        fn sprite_xy(i: u32) -> (i16, i16) { (rd16(fake_sprite(i) + 4) as i16, rd16(fake_sprite(i) + 6) as i16) }
+
+        #[test]
+        fn the_lead_cursor_glides_to_its_target_in_eight_steps() {
+            let Some(_guard) = setup() else { return };
+            setup_fake_cursors();
+            wr16(CURSOR_START, 10); wr16(CURSOR_START + 2, 100);
+            wr16(CURSOR_TARGET, 50); wr16(CURSOR_TARGET + 2, 20);
+            for step in 1..=8i32 {
+                unsafe { update_cursor_sprites() };
+                assert_eq!(rd8(CURSOR_PROGRESS), step as u8);
+                assert_eq!(sprite_xy(0), ((10 + 40 * step / 8) as i16, (100 - 80 * step / 8) as i16), "step {step}");
+            }
+            unsafe { update_cursor_sprites() };
+            assert_eq!(rd8(CURSOR_PROGRESS), 8, "progress stops at 8");
+            assert_eq!(sprite_xy(0), (50, 20));
+        }
+
+        #[test]
+        fn cursor_gliding_rounds_toward_zero_for_negative_deltas() {
+            let Some(_guard) = setup() else { return };
+            setup_fake_cursors();
+            wr16(CURSOR_START, 0); wr16(CURSOR_START + 2, 0);
+            wr16(CURSOR_TARGET, (-9i16) as u16); wr16(CURSOR_TARGET + 2, (-3i16) as u16);
+            wr8(CURSOR_PROGRESS, 0);
+            unsafe { update_cursor_sprites() };
+            assert_eq!(sprite_xy(0), (-1, 0), "-9/8 = -1, -3/8 = 0");
+            wr8(CURSOR_PROGRESS, 3);
+            unsafe { update_cursor_sprites() };
+            assert_eq!(sprite_xy(0), ((-9 * 4 / 8) as i16, (-3 * 4 / 8) as i16));
+        }
+
+        #[test]
+        fn trailing_cursors_copy_the_one_before_them() {
+            let Some(_guard) = setup() else { return };
+            setup_fake_cursors();
+            for i in 1..7 { wr16(fake_sprite(i) + 4, 100 + i as u16); wr16(fake_sprite(i) + 6, 200 + i as u16); }
+            wr16(CURSOR_TARGET, 8); wr16(CURSOR_TARGET + 2, 16);
+            wr8(CURSOR_PROGRESS, 7);
+            unsafe { update_cursor_sprites() };
+            assert_eq!(sprite_xy(0), (8, 16));
+            assert_eq!(sprite_xy(1), (8, 16), "the first trailer takes the lead's new position");
+            for i in 2..7 { assert_eq!(sprite_xy(i), (100 + i as i16 - 1, 200 + i as i16 - 1), "cursor {i} takes its predecessor's old position"); }
+        }
+
+        #[test]
+        fn target_area_cursors_glide_independently() {
+            let Some(_guard) = setup() else { return };
+            setup_fake_cursors();
+            wr8(CURSOR_MODE, 1);
+            for i in 1..7u32 {
+                wr16(CURSOR_START + i * 4, 0); wr16(CURSOR_START + i * 4 + 2, 10 * i as u16);
+                wr16(CURSOR_TARGET + i * 4, 8 * i as u16); wr16(CURSOR_TARGET + i * 4 + 2, 0);
+                wr8(CURSOR_PROGRESS + i, (i - 1) as u8);
+            }
+            wr8(CURSOR_PROGRESS, 8);
+            unsafe { update_cursor_sprites() };
+            for i in 1..7i32 {
+                let p = i;
+                assert_eq!(rd8(CURSOR_PROGRESS + i as u32), p as u8, "cursor {i} progress");
+                assert_eq!(sprite_xy(i as u32), ((8 * i * p / 8) as i16, (10 * i - 10 * i * p / 8) as i16), "cursor {i}");
+            }
+            wr8(CURSOR_PROGRESS + 3, 8);
+            unsafe { update_cursor_sprites() };
+            assert_eq!(rd8(CURSOR_PROGRESS + 3), 8, "capped at 8");
+        }
+
+        #[test]
+        fn switching_to_the_target_area_pins_cursors_to_the_background() {
+            let Some(_guard) = setup() else { return };
+            setup_fake_cursors();
+            wr32(CAMERA_SCROLL, 0x500);        // 5 px
+            wr32(CAMERA_SCROLL + 4, (-0x300i32) as u32); // -3 px
+            for i in 0..7 { wr32(fake_sprite(i), 0x1000 | 0x20000); wr16(fake_sprite(i) + 4, 100); wr16(fake_sprite(i) + 6, 50); wr8(CURSOR_PROGRESS + i, 3); }
+            unsafe { set_cursor_mode(0) };
+            assert_eq!(rd8(CURSOR_MODE), 0, "requesting the current mode changes nothing");
+            unsafe { set_cursor_mode(1) };
+            assert_eq!(rd8(CURSOR_MODE), 1);
+            assert_eq!(rd32(fake_sprite(0)), 0x1000 | 0x20000, "the lead cursor is untouched");
+            assert_eq!(sprite_xy(0), (100, 50));
+            assert_eq!(rd8(CURSOR_PROGRESS), 3);
+            for i in 1..7 {
+                assert_eq!(rd32(fake_sprite(i)), 0x20000, "background-relative flag cleared only");
+                assert_eq!(sprite_xy(i), (95, 53), "scroll subtracted");
+                assert_eq!(rd8(CURSOR_PROGRESS + i), 8);
+            }
+            unsafe { set_cursor_mode(1) };
+            assert_eq!(sprite_xy(1), (95, 53), "no change when already in that mode");
+        }
+
+        #[test]
+        fn switching_back_to_the_trail_gathers_cursors_at_the_lead() {
+            let Some(_guard) = setup() else { return };
+            setup_fake_cursors();
+            wr8(CURSOR_MODE, 1);
+            wr16(fake_sprite(0) + 4, 77); wr16(fake_sprite(0) + 6, 66);
+            for i in 1..7 { wr32(fake_sprite(i), 0); wr16(fake_sprite(i) + 4, 1); wr8(CURSOR_PROGRESS + i, 0); }
+            unsafe { set_cursor_mode(0) };
+            assert_eq!(rd8(CURSOR_MODE), 0);
+            for i in 1..7u32 {
+                assert_eq!(rd32(fake_sprite(i)), 0x1000);
+                assert_eq!(sprite_xy(i), (77, 66));
+                assert_eq!((rd16(CURSOR_START + i * 4), rd16(CURSOR_START + i * 4 + 2)), (77, 66));
+                assert_eq!((rd16(CURSOR_TARGET + i * 4), rd16(CURSOR_TARGET + i * 4 + 2)), (77, 66));
+                assert_eq!(rd8(CURSOR_PROGRESS + i), 8);
+            }
+            assert_eq!((rd16(CURSOR_START), rd16(CURSOR_TARGET)), (0, 0), "the lead cursor's own positions are not touched");
+        }
+
+        #[test]
+        fn cursors_are_shown_hidden_and_moved() {
+            let Some(_guard) = setup() else { return };
+            setup_fake_cursors();
+            for i in 0..7 { wr32(fake_sprite(i), 0x1234); }
+            unsafe { hide_cursor_sprites() };
+            for i in 0..7 { assert_eq!(rd32(fake_sprite(i)), 0x1234 | 0x20000, "cursor {i}"); }
+            unsafe { show_cursor_sprites() };
+            for i in 0..7 { assert_eq!(rd32(fake_sprite(i)), 0x1234); }
+            wr16(fake_sprite(4) + 4, 33); wr16(fake_sprite(4) + 6, 44);
+            wr8(CURSOR_PROGRESS + 4, 8);
+            unsafe { move_cursor_to(4, -5, 9) };
+            assert_eq!((rd16(CURSOR_TARGET + 16), rd16(CURSOR_TARGET + 18)), ((-5i16) as u16, 9));
+            assert_eq!((rd16(CURSOR_START + 16), rd16(CURSOR_START + 18)), (33, 44));
+            assert_eq!(rd8(CURSOR_PROGRESS + 4), 0);
+            assert_eq!(rd8(CURSOR_PROGRESS + 3), 0, "other cursors untouched");
+        }
+
+        #[test]
+        fn the_equipment_cursor_moves_to_the_selected_slot_of_the_zoid() {
+            let Some(_guard) = setup() else { return };
+            setup_fake_cursors();
+            wr8(SELECTION, 1);
+            wr8(SELECTION + 1 + 1, 5); // equipment slots[1] = 5
+            wr8(ANIM_SCRATCH + 0x1000, 3);
+            wr32(SELECTED_UNIT_POINTER, ANIM_SCRATCH + 0x1000);
+            wr16(fake_sprite(0) + 4, 12); wr16(fake_sprite(0) + 6, 13);
+            unsafe { position_equipment_cursor() };
+            let off = 5 * 4 + (3 << 5);
+            assert_eq!(rd16(CURSOR_TARGET), rd16(0x087E_C38C + off));
+            assert_eq!(rd16(CURSOR_TARGET + 2), rd16(0x087E_C38E + off));
+            assert_eq!((rd16(CURSOR_START), rd16(CURSOR_START + 2)), (12, 13));
+            assert_eq!(rd8(CURSOR_PROGRESS), 0);
+        }
+
+        #[test]
+        fn creating_the_cursors_makes_seven_sprites_at_the_equipment_slot() {
+            let Some(_guard) = setup() else { return };
+            unsafe { clear_sprite_pools() };
+            wr8(SELECTION, 0);
+            wr8(SELECTION + 1, 2);
+            wr8(ANIM_SCRATCH + 0x1000, 4);
+            wr32(SELECTED_UNIT_POINTER, ANIM_SCRATCH + 0x1000);
+            for i in 0..7 { wr32(CURSOR_SPRITES + i * 4, 0); wr8(CURSOR_PROGRESS + i, 0); }
+            wr8(CURSOR_MODE, 9);
+            unsafe { create_cursor_sprites() };
+            assert_eq!(rd8(CURSOR_MODE), 0, "starts in trail mode");
+            let off = 2 * 4 + (4 << 5);
+            let (x, y) = (rd16(0x087E_C38C + off), rd16(0x087E_C38E + off));
+            let mut seen = std::collections::HashSet::new();
+            for i in 0..7u32 {
+                let s = rd32(CURSOR_SPRITES + i * 4);
+                assert_ne!(s, 0, "sprite {i}");
+                assert!(seen.insert(s), "sprites are distinct");
+                assert_eq!((rd16(s + 4), rd16(s + 6)), (x, y), "sprite {i} starts on the slot");
+                assert_eq!((rd16(CURSOR_START + i * 4), rd16(CURSOR_START + i * 4 + 2)), (x, y));
+                assert_eq!((rd16(CURSOR_TARGET + i * 4), rd16(CURSOR_TARGET + i * 4 + 2)), (x, y));
+                assert_eq!(rd8(CURSOR_PROGRESS + i), 8);
+            }
+            unsafe { destroy_cursor_sprites() };
+        }
     }
 }
