@@ -1,7 +1,7 @@
 # CLAUDE.md — Project & De-Shimming Handoff
 
 ## Project Overview
-`zoidslegacyhd` is a native 64-bit Linux/Rust + C host port of *Zoids Legacy* (GBA), compiling the C decompilation in `vendor/ZoidsLegacyDecomp/src/` (our own fork — safe to edit directly) alongside a GBA hardware/BIOS/OS runtime layer in `native_shims/`.
+`zoidslegacyhd` is a native 64-bit Linux/Rust + C host port of *Zoids Legacy* (GBA), compiling the C decompilation in `vendor/ZoidsLegacyDecomp/src/` (our own fork and a git submodule — safe to edit directly, but commit inside the submodule first, then the pointer in the parent repo) alongside a GBA hardware/BIOS/OS runtime layer in `native_shims/`.
 
 Read `DESHIMMING_GUIDE.md` for the full breakdown of which shims stay permanently vs. which are game-logic shims being removed.
 
@@ -11,17 +11,20 @@ Read `DESHIMMING_GUIDE.md` for the full breakdown of which shims stay permanentl
 **Top priority right now:** Unblock and migrate `RunBattle` (`vendor/ZoidsLegacyDecomp/src/game/modes/run_battle.c`, `func_080BBA04`) so the game stops showing the placeholder `"Fight / Charge / Item / Escape"` shim menu in `native_shims/battle_shims.c` and shows the real GBA in-combat menu.
 
 ### Current Shim Status
-- `native_shims/field_shims.c` — **0 shimmed functions left** (only `extern` declarations remain; safe to delete from `build.rs` when convenient).
-- `native_shims/battle_shims.c` — **8 remaining**: `CreateBattleUnitSprites`, `UpdateBattleUnitSpriteMotion`, `StartBattleCameraTransition`, `ApplyBattleEquipmentEffects`, `CalculateBattleHitRate`, `CalculateBattleDamage`, `InitializePlayerBattleUnits`, `RunBattle`.
+- `native_shims/field_shims.c` — **Done** (file deleted).
+- `native_shims/battle_shims.c` — **5 remaining**: `ApplyBattleEquipmentEffects`, `CalculateBattleHitRate`, `CalculateBattleDamage`, `InitializePlayerBattleUnits`, `RunBattle`. Already de-shimmed (real decomp C): `CreateBattleUnitSprites`, `ConfigureBattleUnitSprites`, `UpdateBattleUnitSpriteMotion`, `StartBattleCameraTransition`.
 - `native_shims/pause_menu_shims.c` — **9 remaining**: `RemoveBattleEffect_gba`, `RunRecoveryItemMenu`, `DrawEquipmentStats`, `ShowZoidModelStatsAndEquipment`, `RunZoidDataMenu`, `RunPlayerEquipmentMenu`, `RunPlayerPilotAssignmentMenu`, `RunPlayerTeamFormationMenu`, `RunPauseMenu`.
 - `native_shims/shop_shims.c` — **7 remaining**: `RunItemShop`, `RunEquipmentShop`, `RunDestroyedZoidRepairMenu`, `RunZoidDevelopmentMenu`, `RunZoidSaleMenu`, `RunZoidCauDevelopmentMenu`, `RunZoidCustomizationMenu`.
 - **Keep permanently (do NOT de-shim):** `native_bridge.c`, `bios_shims.c`, `task_scheduler.c`, `audio_stubs.c`, `sram_and_menus.c`, and the hardware/64-bit ABI bridges in `native_overrides.c`.
 
 ### Next `RunBattle` Dependency Targets
 Remaining `RunBattle` dependencies to migrate (see `vendor/ZoidsLegacyDecomp/src/game/modes/run_battle.c` lines 7–90):
-- **Clean/medium-sized next targets:** `AddBattleEffect` (`battle/add_battle_effect.c`, `func_080BE65C`), `UpdateBattleRoundEffects` (`func_080BF858`), `UpdateBattleUnitTurnEffects` (`func_080BF984`), `RemoveBattleAttackEffects` (`func_080BFA4C`), `PresentQueuedBattleEffectResults` (`battle/present_queued_battle_effect_results.c`, `func_080C5DB4`).
+- **Clean/medium-sized next targets:** `UpdateBattleRoundEffects` (`func_080BF858`), `UpdateBattleUnitTurnEffects` (`func_080BF984`), `RemoveBattleAttackEffects` (`func_080BFA4C`), `PresentQueuedBattleEffectResults` (`battle/present_queued_battle_effect_results.c`, `func_080C5DB4`).
 - **Harder / `.macro`-heavy targets:** `BuildBattleEquipmentStats` (`battle/build_battle_equipment_stats.c`, `func_080E8C90` — also unblocks `CalculateBattleDamage` and `SelectPlayerBattleDeckCommand`), `BuildBattleActionChoices` (`battle/build_battle_action_choices.c`, `func_080E8554`), `SelectPlayerBattleDeckCommand` (`battle/deck_commands/select_player_battle_deck_command.c`, `func_080C1414`), `ShowBattleUnitStatusViewer` (`battle/show_battle_unit_status_viewer.c`, `func_080C8538`), `RollBattleActionOutcomes` (`battle/roll_battle_action_outcomes.c`, `func_080E9998`), `ApplyBattleAuxiliaryPilotEffects` (`battle/apply_battle_auxiliary_pilot_effects.c`, `func_080EA408`), `ProcessBattleOutcomeAndRewards` (`battle/process_battle_outcome_and_rewards.c`, `func_080C7190`).
 - **Link-mode stubs in `RunBattle`:** `StopLinkConnection` (`func_0809AEA0`), `BeginLinkSend` (`func_0809AEC0`), `PollLinkSend` (`func_0809AEF4`), `BeginLinkReceive` (`func_0809B00C`), `PollLinkReceive` (`func_0809B040`), `WriteSaveBlock6` (`func_08094110`).
+
+### Already ported (no shim existed)
+- `AddBattleEffect` (`func_080BE65C`) is now compiled from `battle/add_battle_effect.c`.
 
 ## Porting Rules (64-bit Host + C89)
 `build.rs` compiles `DECOMP_M1_SOURCES` with `-std=gnu89` and runs `run_static_porting_checks()` on every build:

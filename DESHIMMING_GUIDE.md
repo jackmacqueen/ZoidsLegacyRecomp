@@ -22,8 +22,8 @@ Do **not** de-shim these — they emulate GBA hardware and bridge 32-bit GBA mem
 - `native_shims/native_overrides.c` — 64-bit ABI/hardware bridges (HBlank thunks, window/font/sprite 64-bit adapters, scanline effects).
 
 ### De-Shim (Game Logic)
-- `native_shims/field_shims.c` — **Done** (0 shimmed functions left; safe to remove from `build.rs` and delete).
-- `native_shims/battle_shims.c` — **8 remaining** (`RunBattle` and its blockers: `CreateBattleUnitSprites`, `UpdateBattleUnitSpriteMotion`, `StartBattleCameraTransition`, `ApplyBattleEquipmentEffects`, `CalculateBattleHitRate`, `CalculateBattleDamage`, `InitializePlayerBattleUnits`).
+- `native_shims/field_shims.c` — **Done** (file deleted).
+- `native_shims/battle_shims.c` — **5 remaining** (`RunBattle` and its blockers: `ApplyBattleEquipmentEffects`, `CalculateBattleHitRate`, `CalculateBattleDamage`, `InitializePlayerBattleUnits`). Done: `CreateBattleUnitSprites`, `ConfigureBattleUnitSprites`, `UpdateBattleUnitSpriteMotion`, `StartBattleCameraTransition`.
 - `native_shims/pause_menu_shims.c` — **9 remaining** (`RemoveBattleEffect_gba`, `RunRecoveryItemMenu`, `DrawEquipmentStats`, `ShowZoidModelStatsAndEquipment`, `RunZoidDataMenu`, `RunPlayerEquipmentMenu`, `RunPlayerPilotAssignmentMenu`, `RunPlayerTeamFormationMenu`, `RunPauseMenu`).
 - `native_shims/shop_shims.c` — **7 remaining** (`RunItemShop`, `RunEquipmentShop`, `RunDestroyedZoidRepairMenu`, `RunZoidDevelopmentMenu`, `RunZoidSaleMenu`, `RunZoidCauDevelopmentMenu`, `RunZoidCustomizationMenu`).
 

@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 /// or 64-bit pointer-in-struct/array layout hazards are overridden in `native_shims/`.
 const DECOMP_M1_SOURCES: &[&str] = &[
     // Battle
+    "battle/add_battle_effect.c",
     "battle/append_battle_action_selection.c",
     "battle/append_random_battle_action.c",
     "battle/apply_battle_derived_stat_effects.c",
@@ -20,6 +21,10 @@ const DECOMP_M1_SOURCES: &[&str] = &[
     "battle/choose_random_battle_action.c",
     "battle/clear_battle_rules.c",
     "battle/clear_battle_unit_effects.c",
+    "battle/configure_battle_unit_sprites.c",
+    "battle/create_battle_unit_sprites.c",
+    "battle/start_battle_camera_transition.c",
+    "battle/update_battle_unit_sprite_motion.c",
     "battle/combinations/is_player_combination_formation_valid.c",
     "battle/deck_commands/append_deck_command_catalog_rows.c",
     "battle/deck_commands/append_selected_deck_command_rows.c",
