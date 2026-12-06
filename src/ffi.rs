@@ -6482,5 +6482,149 @@ mod tests {
             assert_eq!(pos(1), ((1 - 5 / 3) * 32 + 24, (2 - 5 % 3) * 32 + 24), "target choice of action 1");
             assert_eq!(pos(2), ((1 - 8 / 3) * 32 + 24, (2 - 8 % 3) * 32 + 24), "column partner is three positions on");
         }
+
+        // ---- pilot action quotes ----
+        unsafe extern "C" {
+            #[link_name = "func_080CCBD4"]
+            fn show_pilot_action_quote(side: u8, equipment: u16, pilot: u8, kind: u32, index: i32);
+            #[link_name = "func_0809716C"]
+            fn get_window(id: u8) -> usize;
+            #[link_name = "func_080986B4"]
+            fn clear_window(id: u8);
+            #[link_name = "func_08098248"]
+            fn print_window_text(text: u32, color: u8, window: u8);
+        }
+        const QUOTE_TABLE: u32 = 0x087E_F590;
+        const STORY_SETUP: u32 = 0x0203_055C;
+        const CUSTOM_QUOTES: u32 = 0x0203_EE0C;
+        fn window_snapshot() -> Vec<u8> {
+            let w = unsafe { get_window(1) } as u32;
+            assert_ne!(w, 0);
+            // the record holds tile numbers; the glyph pixels themselves are in the font tile buffer
+            (0..0x4D0).map(|i| rd8(w + i)).chain((0..0xC80).map(|i| rd8(QUOTE_GLYPH_TILES + i))).collect()
+        }
+        fn quote_entry_text(pilot: u32, kind: u32, index: u32) -> u32 { rd32(QUOTE_TABLE + pilot * 0x78 + kind * 0x18 + index * 8) }
+        const QUOTE_GLYPH_TILES: u32 = ANIM_SCRATCH + 0x1800;
+        fn prepare_quote_window() {
+            // a small pool of 100 free text tiles for the window to draw glyphs into
+            wr32(0x0202_1654, QUOTE_GLYPH_TILES);
+            wr32(0x0202_1658, 100);
+            wr32(0x0202_1670, 0);
+            wr16(0x0202_1668, 0);
+            for i in 0..8 { wr32(0x0200_DD90 + i * 4, 0); }
+            for i in 0..0xC80 { wr8(QUOTE_GLYPH_TILES + i, 0); }
+            for i in 0..10 { wr8(0x0200_A8A0 + i * 0x4D0 + 0x13, i as u8); }
+            let w = unsafe { get_window(1) } as u32;
+            assert_eq!(w, 0x0200_A8A0 + 0x4D0);
+            wr16(w + 8, 28);
+            wr16(w + 10, 8);
+        }
+        fn window_for_quote(side: u8, equipment: u16, pilot: u8, kind: u32, index: i32) -> Vec<u8> {
+            prepare_quote_window();
+            unsafe { clear_window(1); show_pilot_action_quote(side, equipment, pilot, kind, index) };
+            window_snapshot()
+        }
+        fn window_for_text(text: u32) -> Vec<u8> {
+            prepare_quote_window();
+            unsafe { clear_window(1); print_window_text(text, 0, 1) };
+            window_snapshot()
+        }
+
+        #[test]
+        fn pilot_quotes_print_the_pilots_line_for_the_kind_of_action() {
+            let Some(_guard) = setup() else { return };
+            wr8(STORY_SETUP + 5, 0);
+            for (pilot, kind, index) in [(2u32, 0u32, 0u32), (2, 1, 2), (3, 2, 1), (4, 3, 0), (5, 4, 2), (2, 0, 3)] {
+                let expected = window_for_text(quote_entry_text(pilot, kind, index));
+                assert_eq!(window_for_quote(0, 0x10, pilot as u8, kind, index as i32), expected, "pilot {pilot} kind {kind} index {index}");
+            }
+            let a = window_for_text(quote_entry_text(2, 0, 0));
+            assert!((3..40).any(|p| window_for_text(quote_entry_text(p, 0, 0)) != a), "different pilots say different things");
+            // the fixed-text pilot always uses his table entry, whatever the equipment
+            for equipment in [0x136u16, 0x12B, 0xEA, 0xA5, 0x320, 0x2C7] {
+                for kind in [0u32, 1] {
+                    assert_eq!(window_for_quote(0, equipment, 0x64, kind, 1), window_for_text(quote_entry_text(0x64, kind, 1)), "equipment {equipment:#x} kind {kind}");
+                }
+            }
+        }
+
+        #[test]
+        fn special_equipment_has_its_own_attack_quote() {
+            let Some(_guard) = setup() else { return };
+            wr8(STORY_SETUP + 5, 0);
+            let cases: [(u16, u32); 19] = [
+                (0x136, 0x0802_8063), (0x12B, 0x0802_8088), (0x133, 0x0802_8088), (0x137, 0x0802_8088), (0x13B, 0x0802_8088),
+                (0x13F, 0x0802_8088), (0x163, 0x0802_8088), (0x1C7, 0x0802_8088), (0x1CB, 0x0802_8088), (0x1CF, 0x0802_8088),
+                (0x1D3, 0x0802_8088), (0x1DB, 0x0802_8088), (0x2A0, 0x0802_8088), (0x2A4, 0x0802_8088), (0x2CF, 0x0802_8088),
+                (0x1FA, 0x0802_80B1), (0x295, 0x0802_80D8), (0xEA, 0x0802_80FD), (0x2C7, 0x0802_8167),
+            ];
+            for (equipment, text) in cases {
+                for pilot in [1u8, 2, 9] {
+                    assert_eq!(window_for_quote(0, equipment, pilot, 0, 0), window_for_text(text), "equipment {equipment:#x} pilot {pilot}");
+                }
+            }
+            assert_eq!(window_for_quote(0, 0x2CA, 5, 0, 0), window_for_text(0x0802_8182));
+            // other kinds of action ignore the attack-only lines
+            for equipment in [0x136u16, 0x12B, 0x1FA, 0x2C7, 0x2CA] {
+                assert_eq!(window_for_quote(0, equipment, 5, 3, 0), window_for_text(quote_entry_text(5, 3, 0)), "equipment {equipment:#x}");
+            }
+            // neighbouring ids are ordinary
+            for equipment in [0x135u16, 0x137 + 1, 0x1FB, 0x294, 0xEB, 0x2C8, 0x2CE] {
+                assert_eq!(window_for_quote(0, equipment, 5, 0, 1), window_for_text(quote_entry_text(5, 0, 1)), "equipment {equipment:#x}");
+            }
+        }
+
+        #[test]
+        fn deck_commands_have_their_own_quotes() {
+            let Some(_guard) = setup() else { return };
+            wr8(STORY_SETUP + 5, 0);
+            let cases: [(u16, u8, u32); 8] = [
+                (0x320, 1, 0x0802_811E), (0x320, 0xE, 0x0802_812B), (0x320, 0x16, 0x0802_812B), (0x320, 0x1C, 0x0802_8136),
+                (0x320, 0x1D, 0x0802_8145), (0xA5, 7, 0x0802_8158), (0xA6, 7, 0x0802_8158), (0xA7, 7, 0x0802_8158),
+            ];
+            for (equipment, pilot, text) in cases {
+                assert_eq!(window_for_quote(0, equipment, pilot, 1, 0), window_for_text(text), "equipment {equipment:#x} pilot {pilot}");
+            }
+            for (equipment, pilot) in [(0x320u16, 3u8), (0xA4, 7), (0xA8, 7), (0x321, 1)] {
+                assert_eq!(window_for_quote(0, equipment, pilot, 1, 2), window_for_text(quote_entry_text(pilot as u32, 1, 2)), "equipment {equipment:#x} pilot {pilot}");
+            }
+            // the same ids as attacks are not command quotes
+            assert_eq!(window_for_quote(0, 0xA5, 7, 0, 0), window_for_text(quote_entry_text(7, 0, 0)));
+            assert_eq!(window_for_quote(0, 0x320, 1, 0, 0), window_for_text(CUSTOM_QUOTES));
+        }
+
+        #[test]
+        fn the_players_attack_cry_is_the_custom_quote_of_their_side() {
+            let Some(_guard) = setup() else { return };
+            wr8(STORY_SETUP + 5, 0);
+            for (i, b) in b"ABCDE\0".iter().enumerate() { wr8(CUSTOM_QUOTES + i as u32, *b); }
+            for (i, b) in b"VWXYZ\0".iter().enumerate() { wr8(CUSTOM_QUOTES + 46 + i as u32, *b); }
+            assert_ne!(window_for_text(CUSTOM_QUOTES), window_for_text(CUSTOM_QUOTES + 46));
+            for side in [0u8, 1] {
+                assert_eq!(window_for_quote(side, 0x10, 1, 0, 1), window_for_text(CUSTOM_QUOTES + side as u32 * 46), "side {side}");
+            }
+            assert_ne!(window_for_text(CUSTOM_QUOTES), window_for_text(quote_entry_text(1, 0, 1)), "the stored text differs from the table's");
+            // only attacks: the player's other quotes come from the table
+            for kind in 1..5u32 {
+                assert_eq!(window_for_quote(1, 0x10, 1, kind, 1), window_for_text(quote_entry_text(1, kind, 1)), "kind {kind}");
+            }
+        }
+
+        #[test]
+        fn some_story_pilots_speak_with_another_pilots_damaged_lines() {
+            let Some(_guard) = setup() else { return };
+            for pilot in [0x34u8, 0x5E] {
+                assert_ne!(window_for_text(quote_entry_text(pilot as u32, 2, 1)), window_for_text(quote_entry_text(0x61, 2, 1)), "pilot {pilot:#x} has lines of its own");
+                wr8(STORY_SETUP + 5, 5);
+                assert_eq!(window_for_quote(0, 0x10, pilot, 2, 1), window_for_text(quote_entry_text(0x61, 2, 1)), "pilot {pilot:#x} in the special story scene");
+                assert_eq!(window_for_quote(0, 0x10, pilot, 1, 1), window_for_text(quote_entry_text(pilot as u32, 1, 1)), "only damaged lines are swapped");
+                wr8(STORY_SETUP + 5, 4);
+                assert_eq!(window_for_quote(0, 0x10, pilot, 2, 1), window_for_text(quote_entry_text(pilot as u32, 2, 1)), "other scenes keep their own lines");
+            }
+            wr8(STORY_SETUP + 5, 5);
+            assert_eq!(window_for_quote(0, 0x10, 0x33, 2, 1), window_for_text(quote_entry_text(0x33, 2, 1)));
+            wr8(STORY_SETUP + 5, 0);
+        }
+
     }
 }
