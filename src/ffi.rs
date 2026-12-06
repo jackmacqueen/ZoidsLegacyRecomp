@@ -2317,6 +2317,9 @@ mod tests {
                 wr16(EQUIPMENT_CATALOG + item * EQUIPMENT_RECORD_SIZE + 2, flags);
                 CatalogPatch { item, saved }
             }
+            fn attributes(&self, value: u32) {
+                wr32(EQUIPMENT_CATALOG + self.item * EQUIPMENT_RECORD_SIZE + 4, value);
+            }
         }
         impl Drop for CatalogPatch {
             fn drop(&mut self) {
@@ -2359,6 +2362,560 @@ mod tests {
                     }
                 }
             }
+        }
+
+        // ================== CalculateBattleHitRate / CalculateBattleDamage ==================
+
+        const ENVIRONMENT_BYTE: u32 = 0x0203_055D; // gBattleSetup[1]; 11 = underwater
+        const UNDERWATER: u8 = 11;
+        const GUARD_COMMAND: u8 = 49;
+        const GUARD_BONUS_TABLE: u32 = BATTLE_STATE + 0xA084; // u16 per side, 148-byte records
+        const FLYING: u8 = 0x40;
+        const KIND_DEFENSE: u16 = 9;
+        const KIND_ARMOR_RATE: u16 = 10;
+        const KIND_EVASION_SCORE: u16 = 14;
+        const KIND_EVASION_RATE: u16 = 17;
+        const KIND_HALF_EVASION_RATE: u16 = 19;
+        const KIND_ANTI_AIR: u16 = 22;
+        const KIND_MELEE_ANTI_AIR_BONUS: u16 = 30;
+        const COND_RADAR: u32 = 0x200;
+        const COND_AGAINST_RADAR: u32 = 0x10000;
+        const COND_AGAINST_HOMING: u32 = 0x20000;
+        const COND_OTHER_EVASION_BIT: u32 = 0x40000;
+        const ATTR_WATER: u32 = 0x40;
+        const ATTR_ANTI_AIR: u32 = 0x20;
+        const ATTR_HOMING: u32 = 0x80;
+        const ATTR_IGNORE_DEFENSE: u32 = 0x200;
+
+        unsafe extern "C" {
+            #[link_name = "func_080E7C18"]
+            fn calculate_battle_hit_rate(a_side: u32, a_slot: u32, eq: u32, action: u32, t_side: u32, t_slot: u32, direct: u32) -> i16;
+            #[link_name = "func_080E813C"]
+            fn calculate_battle_damage(a_side: u32, a_slot: u32, eq: u32, action: u32, t_side: u32, t_slot: u32, direct: u32) -> i16;
+        }
+
+        fn hit(a: (u32, u32), t: (u32, u32), direct: u32) -> i16 {
+            unsafe { calculate_battle_hit_rate(a.0, a.1, 0, 0, t.0, t.1, direct) }
+        }
+        fn damage(a: (u32, u32), t: (u32, u32), direct: u32) -> i16 {
+            unsafe { calculate_battle_damage(a.0, a.1, 0, 0, t.0, t.1, direct) }
+        }
+
+        /// First ordinary attack weapon whose attributes satisfy `pred`, with moderate accuracy and power.
+        fn find_attack(pred: impl Fn(u32) -> bool) -> u32 {
+            (1..600u32)
+                .find(|&i| {
+                    catalog_flags(i) & 7 == 4
+                        && catalog_power(i) > 0
+                        && catalog_power(i) < 3000
+                        && (60..300).contains(&(rd16(EQUIPMENT_CATALOG + i * EQUIPMENT_RECORD_SIZE + 0xC) as i16))
+                        && pred(catalog_attributes(i))
+                })
+                .expect("attack weapon")
+        }
+        fn plain_attack() -> u32 {
+            find_attack(|a| a & (ATTR_WATER | ATTR_ANTI_AIR | ATTR_HOMING | ATTR_IGNORE_DEFENSE | WEAPON_MELEE) == 0)
+        }
+
+        /// Six active units a side, the weapon in slot 0 of every unit (so any attacker slot works), side 0 attacking.
+        fn duel(item: u32) {
+            arena();
+            for side in 0..2 {
+                for slot in 0..6 {
+                    set_equipment(side, slot, 0, item);
+                    unit_u8(side, slot, 0x38, 1); // size class 1 has no accuracy modifier
+                }
+            }
+            wr8(ENVIRONMENT_BYTE, 0);
+        }
+        fn unit_u8(side: u32, slot: u32, off: u32, v: u8) { wr8(unit_addr(side, slot) + off, v) }
+        fn unit_u16(side: u32, slot: u32, off: u32, v: u16) { wr16(unit_addr(side, slot) + off, v) }
+        fn base_accuracy(item: u32) -> i16 { build(0, 0, 0, 0).accuracy.min(999).max(0) + 0 * item as i16 }
+
+        const A: (u32, u32) = (0, 0);
+        const T: (u32, u32) = (1, 0);
+
+        #[test]
+        fn hit_rate_baseline_is_the_weapon_accuracy() {
+            let Some(_guard) = setup() else { return };
+            let item = plain_attack();
+            duel(item);
+            let accuracy = base_accuracy(item);
+            assert!(accuracy >= 60);
+            assert_eq!(hit(A, T, 0), accuracy);
+            assert_eq!(hit((1, 0), (0, 0), 0), accuracy, "side 1 attackers work too (no stats-address argument)");
+        }
+
+        #[test]
+        fn hit_rate_target_size_class_adjusts_accuracy() {
+            let Some(_guard) = setup() else { return };
+            let item = plain_attack();
+            duel(item);
+            let base = hit(A, T, 0);
+            for (size, delta) in [(0u8, -20i16), (1, 0), (2, 10), (3, 25), (4, 30), (5, 0)] {
+                unit_u8(1, 0, 0x38, size);
+                assert_eq!(hit(A, T, 0), base + delta, "size class {size}");
+            }
+        }
+
+        #[test]
+        fn hit_rate_range_lowers_accuracy_by_row_distance() {
+            let Some(_guard) = setup() else { return };
+            let item = plain_attack();
+            duel(item);
+            let base = hit(A, T, 0);
+            assert_eq!(hit((0, 0), (1, 3), 0), base - 10, "front attacker, back target: distance 2");
+            assert_eq!(hit((0, 3), (1, 0), 0), base - 10, "back attacker, front target: distance 2");
+            assert_eq!(hit((0, 3), (1, 3), 0), base - 30, "back vs back: distance 3");
+            assert_eq!(hit((0, 0), (0, 1), 0), base, "own side front: distance 0");
+        }
+
+        #[test]
+        fn hit_rate_evasion_score_gap_and_sensor_softening() {
+            let Some(_guard) = setup() else { return };
+            let item = plain_attack();
+            duel(item);
+            let base = hit(A, T, 0);
+            unit_u16(0, 0, 0xC, 100);
+            assert_eq!(hit(A, T, 0), base + 10, "attacker evasion 100 vs 0: +10");
+            unit_u16(0, 0, 0xC, 0);
+            unit_u16(1, 0, 0xC, 100);
+            assert_eq!(hit(A, T, 0), base - 10, "target evasion 100: -10");
+            unit_u16(0, 0, 0x4A, 4);
+            assert_eq!(hit(A, T, 0), base - 6, "sensor accuracy softens a deficit");
+            unit_u16(0, 0, 0x4A, 25);
+            assert_eq!(hit(A, T, 0), base, "but never turns it into a bonus");
+            // the sensor only helps when the adjustment is negative
+            unit_u16(1, 0, 0xC, 0);
+            unit_u16(0, 0, 0xC, 100);
+            assert_eq!(hit(A, T, 0), base + 10);
+        }
+
+        #[test]
+        fn hit_rate_target_evasion_rate_effects() {
+            let Some(_guard) = setup() else { return };
+            let item = plain_attack();
+            duel(item);
+            let base = hit(A, T, 0);
+            set_effect(1, 0, 0, KIND_EVASION_RATE, 15);
+            wr32(effect_addr(1, 0, 0), 0);
+            assert_eq!(hit(A, T, 0), base - 15, "unconditional evasion rate");
+            set_effect(1, 0, 1, KIND_EVASION_RATE, 4);
+            wr32(effect_addr(1, 0, 1), 0);
+            assert_eq!(hit(A, T, 0), base - 19, "effects stack");
+            // an effect that names some other evasion condition does not apply by default
+            wr32(effect_addr(1, 0, 1), COND_OTHER_EVASION_BIT);
+            assert_eq!(hit(A, T, 0), base - 15);
+            // against-radar effects need an attacker with a radar effect
+            wr32(effect_addr(1, 0, 1), COND_AGAINST_RADAR);
+            assert_eq!(hit(A, T, 0), base - 15, "no radar on the attacker");
+            set_effect(0, 0, 0, 1, 0);
+            wr32(effect_addr(0, 0, 0), COND_RADAR);
+            assert_eq!(hit(A, T, 0), base - 19, "attacker radar enables it");
+            // a radar flag on an empty effect slot does not count
+            set_effect(0, 0, 0, 0, 0);
+            assert_eq!(hit(A, T, 0), base - 15);
+            // effects on other units are ignored
+            set_effect(1, 1, 0, KIND_EVASION_RATE, 50);
+            wr32(effect_addr(1, 1, 0), 0);
+            set_effect(0, 0, 5, KIND_EVASION_RATE, 50);
+            assert_eq!(hit(A, T, 0), base - 15);
+        }
+
+        #[test]
+        fn hit_rate_homing_and_radar_evasion_score_effects() {
+            let Some(_guard) = setup() else { return };
+            let item = plain_attack();
+            duel(item);
+            let patch = CatalogPatch::new(item, catalog_range(item), catalog_area(item), catalog_flags(item));
+            let base = hit(A, T, 0);
+            set_effect(1, 0, 0, KIND_EVASION_SCORE, 50);
+            wr32(effect_addr(1, 0, 0), COND_AGAINST_HOMING);
+            assert_eq!(hit(A, T, 0), base, "homing-only effect vs non-homing weapon");
+            patch.attributes(catalog_attributes(item) | ATTR_HOMING);
+            let homing_base = build(0, 0, 0, 0).accuracy;
+            assert_eq!(hit(A, T, 0), homing_base - 5, "score +50 is a tenth: -5");
+            wr32(effect_addr(1, 0, 0), COND_AGAINST_RADAR);
+            assert_eq!(hit(A, T, 0), homing_base, "radar-only effect without attacker radar");
+            set_effect(0, 0, 0, 1, 0);
+            wr32(effect_addr(0, 0, 0), COND_RADAR);
+            assert_eq!(hit(A, T, 0), homing_base - 5);
+        }
+
+        #[test]
+        fn hit_rate_flying_modifiers() {
+            let Some(_guard) = setup() else { return };
+            let item = plain_attack();
+            duel(item);
+            let patch = CatalogPatch::new(item, catalog_range(item), catalog_area(item), catalog_flags(item));
+            let base = hit(A, T, 0);
+            unit_u8(0, 0, 0x36, FLYING);
+            assert_eq!(hit(A, T, 0), base + 20, "a flying attacker against a grounded target");
+            unit_u8(1, 0, 0x36, FLYING);
+            assert_eq!(hit(A, T, 0), base - 20, "both flying: no bonus, but no anti-air penalty applies");
+            unit_u8(0, 0, 0x36, 0);
+            assert_eq!(hit(A, T, 0), base - 20, "ground attacker, flying target, no anti-air");
+            set_effect(0, 0, 0, KIND_ANTI_AIR, 0);
+            assert_eq!(hit(A, T, 0), base, "an anti-air effect removes the penalty");
+            set_effect(0, 0, 0, 0, 0);
+            patch.attributes(catalog_attributes(item) | ATTR_ANTI_AIR);
+            assert_eq!(hit(A, T, 0), base + 0 * 1, "an anti-air weapon removes it too");
+        }
+
+        #[test]
+        fn hit_rate_melee_anti_air_bonus_and_environment() {
+            let Some(_guard) = setup() else { return };
+            let item = plain_attack();
+            duel(item);
+            let patch = CatalogPatch::new(item, catalog_range(item), catalog_area(item), catalog_flags(item));
+            let base = hit(A, T, 0);
+            // underwater penalises weapons that are not water compatible
+            wr8(ENVIRONMENT_BYTE, UNDERWATER);
+            assert_eq!(hit(A, T, 0), base - 20);
+            wr8(ENVIRONMENT_BYTE, 3);
+            assert_eq!(hit(A, T, 0), base);
+            // water weapons suffer everywhere but underwater
+            patch.attributes(catalog_attributes(item) | ATTR_WATER);
+            let water = build(0, 0, 0, 0).accuracy;
+            assert_eq!(hit(A, T, 0), water - 20);
+            wr8(ENVIRONMENT_BYTE, UNDERWATER);
+            assert_eq!(hit(A, T, 0), water);
+            wr8(ENVIRONMENT_BYTE, 0);
+            // the melee anti-air bonus needs a melee weapon, the effect and a flying target
+            patch.attributes(catalog_attributes(item) | WEAPON_MELEE | ATTR_ANTI_AIR | ATTR_WATER);
+            let melee = hit(A, T, 0);
+            set_effect(0, 0, 0, KIND_MELEE_ANTI_AIR_BONUS, 0);
+            assert_eq!(hit(A, T, 0), melee, "target is grounded");
+            unit_u8(1, 0, 0x36, FLYING);
+            assert_eq!(hit(A, T, 0), melee + 20);
+            patch.attributes(catalog_attributes(item) & !WEAPON_MELEE);
+            let ranged = hit(A, T, 0);
+            set_effect(0, 0, 0, 0, 0);
+            assert_eq!(hit(A, T, 0), ranged, "the bonus needs a melee weapon");
+            patch.attributes(catalog_attributes(item) | WEAPON_MELEE);
+            assert_eq!(hit(A, T, 0), melee);
+        }
+
+        #[test]
+        fn hit_rate_half_evasion_moves_toward_one_hundred() {
+            let Some(_guard) = setup() else { return };
+            let item = plain_attack();
+            duel(item);
+            let base = hit(A, T, 0);
+            assert_ne!(base, 100);
+            set_effect(1, 0, 0, KIND_HALF_EVASION_RATE, 0);
+            let v = base as i32;
+            let t = 100 - v;
+            assert_eq!(hit(A, T, 0) as i32, v + ((t + (t >> 31)) >> 1));
+            set_effect(1, 0, 1, KIND_HALF_EVASION_RATE, 0);
+            let v2 = v + ((t + (t >> 31)) >> 1);
+            let t2 = 100 - v2;
+            assert_eq!(hit(A, T, 0) as i32, v2 + ((t2 + (t2 >> 31)) >> 1), "each effect applies in turn");
+            // negative odd gaps round away from zero, exactly as the original's shift does
+            unit_u16(1, 0, 0xC, 0);
+            set_effect(1, 0, 0, 0, 0);
+            set_effect(1, 0, 1, 0, 0);
+            set_effect(1, 0, 2, KIND_EVASION_RATE, 0);
+            wr32(effect_addr(1, 0, 2), 0);
+            set_effect(1, 0, 3, KIND_HALF_EVASION_RATE, 0);
+            for drop in [0i16, 1, 2, 3] {
+                set_effect(1, 0, 2, KIND_EVASION_RATE, -drop - (base - 150));
+                let v = hit(A, T, 0) as i32;
+                if v < 100 {
+                    continue;
+                }
+                let plain = {
+                    set_effect(1, 0, 3, 0, 0);
+                    let p = hit(A, T, 0) as i32;
+                    set_effect(1, 0, 3, KIND_HALF_EVASION_RATE, 0);
+                    p
+                };
+                let t = 100 - plain;
+                assert_eq!(v, plain + ((t + (t >> 31)) >> 1), "accuracy {plain}");
+            }
+        }
+
+        #[test]
+        fn hit_rate_pilot_evasion_abilities_subtract() {
+            let Some(_guard) = setup() else { return };
+            let item = plain_attack();
+            duel(item);
+            let base = hit(A, T, 0);
+            let pilot = unit_addr(1, 0) + 0x70;
+            for kind in [31u8, 32] {
+                wr8(pilot + 8, kind);
+                wr16(pilot + 0x12, 7);
+                let got = hit(A, T, 0);
+                assert!(got == base - 7 || got == base, "kind {kind}: {got} vs {base}");
+            }
+            wr8(pilot + 8, 31);
+            let melee_mod = base - hit(A, T, 0);
+            wr8(pilot + 8, 32);
+            let ranged_mod = base - hit(A, T, 0);
+            assert!(melee_mod + ranged_mod > 0, "at least one of the evasion bonus kinds is read (melee {melee_mod}, ranged {ranged_mod})");
+        }
+
+        #[test]
+        fn hit_rate_direct_hit_deducts_armor_and_halves() {
+            let Some(_guard) = setup() else { return };
+            let item = plain_attack();
+            duel(item);
+            let base = hit(A, T, 0) as i32;
+            let direct = |armor: i32| {
+                let d = base - armor;
+                (((d + (d >> 31)) >> 1).clamp(0, 999)) as i16
+            };
+            assert_eq!(hit(A, T, 1), direct(0));
+            unit_u16(1, 0, 0x48, 11);
+            assert_eq!(hit(A, T, 1), direct(11));
+            assert_eq!(hit(A, T, 0) as i32, base, "armor does not touch a normal attack");
+            unit_u16(1, 0, 0x48, 500);
+            assert_eq!(hit(A, T, 1), direct(99), "armor is capped at 99");
+            unit_u16(1, 0, 0x48, 0xFFF0);
+            assert_eq!(hit(A, T, 1), direct(0), "negative armor is floored at 0");
+            // armor-rate effects add when they cover the weapon's type bits
+            unit_u16(1, 0, 0x48, 5);
+            let types = catalog_attributes(item) & 0x1F;
+            set_effect(1, 0, 0, KIND_ARMOR_RATE, 6);
+            wr32(effect_addr(1, 0, 0), types << 24);
+            assert_eq!(hit(A, T, 1), direct(11));
+            wr32(effect_addr(1, 0, 0), (types ^ 0x1F) << 24);
+            assert_eq!(hit(A, T, 1), if types == 0 { direct(11) } else { direct(5) }, "a different weapon type");
+        }
+
+        #[test]
+        fn hit_rate_is_clamped_between_zero_and_999() {
+            let Some(_guard) = setup() else { return };
+            let item = plain_attack();
+            duel(item);
+            unit_u16(1, 0, 0xC, 0);
+            unit_u16(0, 0, 0xC, 20000);
+            assert_eq!(hit(A, T, 0), 999);
+            unit_u16(0, 0, 0xC, 0);
+            set_effect(1, 0, 0, KIND_EVASION_RATE, 20000);
+            wr32(effect_addr(1, 0, 0), 0);
+            assert_eq!(hit(A, T, 0), 0);
+        }
+
+        #[test]
+        fn damage_baseline_and_defense() {
+            let Some(_guard) = setup() else { return };
+            let item = plain_attack();
+            duel(item);
+            let power = build(0, 0, 0, 0).power as i32;
+            assert!(power > 0);
+            assert_eq!(damage(A, T, 0) as i32, power, "no defense");
+            unit_u16(1, 0, 0x46, 7);
+            assert_eq!(damage(A, T, 0) as i32, power - 7);
+            assert_eq!(damage(A, T, 1) as i32, power, "a direct hit ignores defense");
+            unit_u16(1, 0, 0x46, power as u16);
+            assert_eq!(damage(A, T, 0), 1, "damage is at least 1");
+            unit_u16(1, 0, 0x46, power as u16 + 500);
+            assert_eq!(damage(A, T, 0), 1);
+            assert_eq!(damage((1, 0), (0, 0), 0) as i32, power, "side 1 attackers work too");
+        }
+
+        #[test]
+        fn damage_is_clamped_and_defense_is_capped() {
+            let Some(_guard) = setup() else { return };
+            let item = plain_attack();
+            duel(item);
+            let power = build(0, 0, 0, 0).power as i32;
+            unit_u16(1, 0, 0x46, 0xFFFF);
+            assert_eq!(damage(A, T, 0) as i32, power, "negative defense is floored at 0");
+            unit_u16(1, 0, 0x46, 30000);
+            assert_eq!(damage(A, T, 0), 1, "defense is capped at 9999");
+            unit_u16(1, 0, 0x46, 0);
+            set_effect(0, 0, 0, 15, 20000); // attack power effect
+            assert_eq!(build(0, 0, 0, 0).power, 9999, "weapon power is capped at 9999 before damage is computed");
+            assert_eq!(damage(A, T, 0), 9999);
+            set_effect(0, 0, 0, 15, 9990 - power as i16);
+            assert_eq!(damage(A, T, 0), 9990);
+        }
+
+        #[test]
+        fn damage_defense_effects_need_matching_weapon_types() {
+            let Some(_guard) = setup() else { return };
+            let item = find_attack(|a| a & 0x0F != 0 && a & (ATTR_WATER | ATTR_IGNORE_DEFENSE) == 0);
+            duel(item);
+            let power = build(0, 0, 0, 0).power as i32;
+            let types = catalog_attributes(item) & 0x1F;
+            unit_u16(1, 0, 0x46, 5);
+            set_effect(1, 0, 0, KIND_DEFENSE, 20);
+            wr32(effect_addr(1, 0, 0), 0);
+            assert_eq!(damage(A, T, 0) as i32, power - 5, "an effect naming no weapon type does not cover this weapon");
+            wr32(effect_addr(1, 0, 0), types << 24);
+            assert_eq!(damage(A, T, 0) as i32, power - 25);
+            wr32(effect_addr(1, 0, 0), 0x1F << 24);
+            assert_eq!(damage(A, T, 0) as i32, power - 25, "a superset of types covers it");
+            set_effect(1, 0, 1, KIND_DEFENSE, 3);
+            wr32(effect_addr(1, 0, 1), 0x1F << 24);
+            assert_eq!(damage(A, T, 0) as i32, power - 28, "effects stack");
+            assert_eq!(damage(A, T, 1) as i32, power, "direct hits skip defense effects");
+            // a different kind of effect is not a defense effect
+            set_effect(1, 0, 1, KIND_ARMOR_RATE, 3);
+            assert_eq!(damage(A, T, 0) as i32, power - 25);
+        }
+
+        #[test]
+        fn damage_guard_command_adds_defense_even_for_direct_hits() {
+            let Some(_guard) = setup() else { return };
+            let item = plain_attack();
+            duel(item);
+            let power = build(0, 0, 0, 0).power as i32;
+            wr16(GUARD_BONUS_TABLE, 40);
+            wr16(GUARD_BONUS_TABLE + 148, 3);
+            assert_eq!(damage(A, T, 0) as i32, power, "side 1 is not guarding");
+            wr8(SIDE_COMMANDS + 1, GUARD_COMMAND);
+            assert_eq!(damage(A, T, 0) as i32, power - 3, "side 1's record is used for side 1 targets");
+            assert_eq!(damage(A, T, 1) as i32, power - 3, "guard applies to direct hits too");
+            wr8(SIDE_COMMANDS + 1, 48);
+            assert_eq!(damage(A, T, 0) as i32, power, "only command 49 guards");
+            wr8(SIDE_COMMANDS, GUARD_COMMAND);
+            assert_eq!(damage((1, 0), (0, 0), 0) as i32, (power - 40).max(1), "side 0's record is used for side 0 targets");
+        }
+
+        #[test]
+        fn damage_ignore_defense_weapons_skip_defense_but_not_guard() {
+            let Some(_guard) = setup() else { return };
+            let item = plain_attack();
+            duel(item);
+            let patch = CatalogPatch::new(item, catalog_range(item), catalog_area(item), catalog_flags(item));
+            patch.attributes(catalog_attributes(item) | ATTR_IGNORE_DEFENSE);
+            let power = build(0, 0, 0, 0).power as i32;
+            unit_u16(1, 0, 0x46, 7);
+            assert_eq!(damage(A, T, 0) as i32, power);
+            wr16(GUARD_BONUS_TABLE + 148, 11);
+            wr8(SIDE_COMMANDS + 1, GUARD_COMMAND);
+            assert_eq!(damage(A, T, 0) as i32, power - 11);
+        }
+
+        #[test]
+        fn damage_underwater_halves_power_of_non_water_weapons() {
+            let Some(_guard) = setup() else { return };
+            let item = plain_attack();
+            duel(item);
+            let patch = CatalogPatch::new(item, catalog_range(item), catalog_area(item), catalog_flags(item));
+            let power = build(0, 0, 0, 0).power as i32;
+            wr8(ENVIRONMENT_BYTE, UNDERWATER);
+            assert_eq!(damage(A, T, 0) as i32, (power / 2).max(1));
+            unit_u16(1, 0, 0x46, 3);
+            assert_eq!(damage(A, T, 0) as i32, (power / 2 - 3).max(1), "defense comes off the halved power");
+            // an odd power rounds toward zero
+            set_effect(0, 0, 0, 15, if power % 2 == 0 { 1 } else { 0 });
+            let odd = build(0, 0, 0, 0).power as i32;
+            assert_eq!(odd % 2, 1);
+            assert_eq!(damage(A, T, 0) as i32, (odd / 2 - 3).max(1));
+            // water-compatible weapons keep their power
+            patch.attributes(catalog_attributes(item) | ATTR_WATER);
+            let water = build(0, 0, 0, 0).power as i32;
+            assert_eq!(damage(A, T, 0) as i32, water - 3);
+            wr8(ENVIRONMENT_BYTE, 0);
+            patch.attributes(catalog_attributes(item) & !ATTR_WATER);
+            assert_eq!(damage(A, T, 0) as i32, odd - 3);
+        }
+
+        #[test]
+        fn damage_melee_anti_air_bonus_adds_power_against_flyers() {
+            let Some(_guard) = setup() else { return };
+            let item = plain_attack();
+            duel(item);
+            let patch = CatalogPatch::new(item, catalog_range(item), catalog_area(item), catalog_flags(item));
+            patch.attributes(catalog_attributes(item) | WEAPON_MELEE);
+            let power = build(0, 0, 0, 0).power as i32;
+            set_effect(0, 0, 0, KIND_MELEE_ANTI_AIR_BONUS, 0);
+            assert_eq!(damage(A, T, 0) as i32, power, "grounded target");
+            unit_u8(1, 0, 0x36, FLYING);
+            assert_eq!(damage(A, T, 0) as i32, power + 20);
+            set_effect(0, 0, 0, 0, 0);
+            assert_eq!(damage(A, T, 0) as i32, power, "needs the effect");
+            set_effect(0, 0, 0, KIND_MELEE_ANTI_AIR_BONUS, 0);
+            patch.attributes(catalog_attributes(item) & !WEAPON_MELEE);
+            assert_eq!(damage(A, T, 0) as i32, build(0, 0, 0, 0).power as i32, "needs a melee weapon");
+        }
+
+        #[test]
+        fn action_choice_previews_use_real_hit_rate_and_damage_for_both_sides() {
+            let Some(_guard) = setup() else { return };
+            let item = (1..600u32)
+                .find(|&i| {
+                    catalog_flags(i) & 7 == 4
+                        && catalog_area(i) == 0
+                        && catalog_range(i) == 2
+                        && catalog_power(i) > 0
+                        && catalog_power(i) < 3000
+                        && catalog_attributes(i) & ATTR_WATER == 0
+                })
+                .expect("long-range single-target attack weapon");
+            for attacker_side in [0u32, 1] {
+                let target_side = attacker_side ^ 1;
+                duel(item);
+                unit_u16(target_side, 2, 0x46, 6);
+                unit_u16(target_side, 2, 0xC, 60);
+                unit_u16(attacker_side, 0, 0xC, 130);
+                unit_u8(target_side, 2, 0x38, 3);
+                dirty_choices();
+                unsafe { build_battle_action_choices(attacker_side as i32, 0) };
+                let mut checked = 0;
+                for choice in 0..6u32 {
+                    if catalog_area(item) != 0 || target_flags(0, 0, choice, target_side, choice) == 0 {
+                        continue;
+                    }
+                    let p = choice_addr(0, 0, choice) + 4 + target_side * 0x48 + choice * 0xC;
+                    let a = (attacker_side, 0);
+                    let t = (target_side, choice);
+                    assert_eq!(rd16(p + 2) as i16, hit(a, t, 0), "side {attacker_side} choice {choice}: hit rate");
+                    assert_eq!(rd16(p + 4) as i16, damage(a, t, 0), "damage");
+                    assert_eq!(rd16(p + 6) as i16, hit(a, t, 1), "direct hit rate");
+                    assert_eq!(rd16(p + 8) as i16, damage(a, t, 1), "direct hit damage");
+                    checked += 1;
+                }
+                assert!(checked >= 2, "side {attacker_side}: single-target weapon should preview several units, got {checked}");
+            }
+        }
+
+        #[test]
+        fn hit_rate_evasion_rate_homing_condition_needs_a_homing_weapon() {
+            let Some(_guard) = setup() else { return };
+            let item = plain_attack();
+            duel(item);
+            let patch = CatalogPatch::new(item, catalog_range(item), catalog_area(item), catalog_flags(item));
+            let base = hit(A, T, 0);
+            set_effect(1, 0, 0, KIND_EVASION_RATE, 8);
+            wr32(effect_addr(1, 0, 0), COND_AGAINST_HOMING);
+            assert_eq!(hit(A, T, 0), base, "non-homing weapon");
+            patch.attributes(catalog_attributes(item) | ATTR_HOMING);
+            assert_eq!(hit(A, T, 0), build(0, 0, 0, 0).accuracy - 8, "homing weapon");
+        }
+
+        #[test]
+        fn hit_rate_half_evasion_and_direct_hit_arithmetic_for_high_accuracy() {
+            let Some(_guard) = setup() else { return };
+            let item = plain_attack();
+            duel(item);
+            let mut seen = [false; 2];
+            for evasion in (500..1000u16).step_by(10) {
+                unit_u16(0, 0, 0xC, evasion);
+                set_effect(1, 0, 0, 0, 0);
+                let plain = hit(A, T, 0) as i32;
+                if plain <= 100 || plain >= 999 {
+                    continue;
+                }
+                seen[((plain - 100) & 1) as usize] = true;
+                // half evasion: an odd gap below zero rounds away from zero (arithmetic shift)
+                set_effect(1, 0, 0, KIND_HALF_EVASION_RATE, 0);
+                let t = 100 - plain;
+                assert_eq!(hit(A, T, 0) as i32, (plain + ((t + (t >> 31)) >> 1)).clamp(0, 999), "half evasion at {plain}");
+                set_effect(1, 0, 0, 0, 0);
+                // direct hit: capped armor, then the same halving
+                for armor in [0i32, 11, 99, 500] {
+                    unit_u16(1, 0, 0x48, armor as u16);
+                    let d = plain - armor.min(99);
+                    assert_eq!(hit(A, T, 1) as i32, ((d + (d >> 31)) >> 1).clamp(0, 999), "direct hit at {plain}, armor {armor}");
+                }
+                unit_u16(1, 0, 0x48, 0);
+            }
+            assert!(seen[0] && seen[1], "both gap parities should have been exercised: {seen:?}");
         }
     }
 }

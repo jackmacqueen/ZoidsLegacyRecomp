@@ -90,34 +90,6 @@ extern s32 EventCreateBattleUnitSpriteAtPosition(s32 script_slot, void **script_
 extern void UpdateBattleUnitGaugeGraphics(void) asm("func_080BAB3C");
 
 
-s16 CalculateBattleHitRate(u32 eq_stats_addr, u32 atk_side, u32 atk_slot, u32 def_side, u32 def_slot, u32 p5, u32 p6) asm("func_080E7C18");
-s16 CalculateBattleHitRate(u32 eq_stats_addr, u32 atk_side, u32 atk_slot, u32 def_side, u32 def_slot, u32 p5, u32 p6) {
-    (void)p5; (void)p6;
-    if (eq_stats_addr == 0u) return 90;
-    const u8 *eq = (const u8 *)GBA_PTR(eq_stats_addr);
-    s32 base_acc = *(const s16 *)(eq + 0x0Cu);
-    const u8 *def = (const u8 *)GBA_PTR(0x02034B4Cu + def_side * 0x1380u + def_slot * 0x270u);
-    (void)atk_side; (void)atk_slot;
-    s32 eva = *(const s16 *)(def + 0x10u);
-    s32 rate = base_acc - eva / 4;
-    if (rate < 10) rate = 10;
-    if (rate > 100) rate = 100;
-    return (s16)rate;
-}
-
-s16 CalculateBattleDamage(u32 eq_stats_addr, u32 atk_side, u32 atk_slot, u32 def_side, u32 def_slot, u32 p5, u32 p6) asm("func_080E813C");
-s16 CalculateBattleDamage(u32 eq_stats_addr, u32 atk_side, u32 atk_slot, u32 def_side, u32 def_slot, u32 p5, u32 p6) {
-    (void)atk_side; (void)atk_slot; (void)p5; (void)p6;
-    if (eq_stats_addr == 0u) return 20;
-    const u8 *eq = (const u8 *)GBA_PTR(eq_stats_addr);
-    s32 power = *(const s16 *)(eq + 0x0Au);
-    const u8 *def = (const u8 *)GBA_PTR(0x02034B4Cu + def_side * 0x1380u + def_slot * 0x270u);
-    s32 def_val = *(const u16 *)(def + 0x46u);
-    s32 dmg = power - def_val / 4;
-    if (dmg < 10) dmg = 10;
-    return (s16)dmg;
-}
-
 extern void InitializePlayerBattleUnits(void) asm("func_080E9128");
 
 extern void BuildBattleActionCandidates(void) asm("func_080CA238");

@@ -12,7 +12,7 @@ Read `DESHIMMING_GUIDE.md` for the full breakdown of which shims stay permanentl
 
 ### Current Shim Status
 - `native_shims/field_shims.c` — **Done** (file deleted).
-- `native_shims/battle_shims.c` — **3 remaining**: `CalculateBattleHitRate`, `CalculateBattleDamage`, `RunBattle`. Already de-shimmed (real decomp C): `InitializePlayerBattleUnits`, `ApplyBattleEquipmentEffects`, `CreateBattleUnitSprites`, `ConfigureBattleUnitSprites`, `UpdateBattleUnitSpriteMotion`, `StartBattleCameraTransition`.
+- `native_shims/battle_shims.c` — **1 remaining**: `RunBattle`. Already de-shimmed (real decomp C): `CalculateBattleHitRate`, `CalculateBattleDamage`, `InitializePlayerBattleUnits`, `ApplyBattleEquipmentEffects`, `CreateBattleUnitSprites`, `ConfigureBattleUnitSprites`, `UpdateBattleUnitSpriteMotion`, `StartBattleCameraTransition`.
 - `native_shims/pause_menu_shims.c` — **8 remaining**: `RunRecoveryItemMenu`, `DrawEquipmentStats`, `ShowZoidModelStatsAndEquipment`, `RunZoidDataMenu`, `RunPlayerEquipmentMenu`, `RunPlayerPilotAssignmentMenu`, `RunPlayerTeamFormationMenu`, `RunPauseMenu`.
 - `native_shims/shop_shims.c` — **7 remaining**: `RunItemShop`, `RunEquipmentShop`, `RunDestroyedZoidRepairMenu`, `RunZoidDevelopmentMenu`, `RunZoidSaleMenu`, `RunZoidCauDevelopmentMenu`, `RunZoidCustomizationMenu`.
 - **Keep permanently (do NOT de-shim):** `native_bridge.c`, `bios_shims.c`, `task_scheduler.c`, `audio_stubs.c`, `sram_and_menus.c`, and the hardware/64-bit ABI bridges in `native_overrides.c`.
@@ -22,8 +22,6 @@ Verified by listing every `asm("func_08...")` that `game/modes/run_battle.c` ref
 - **Link cable (small, not game logic; fine to keep as permanent no-op stubs in `native_overrides.c`):** `StopLinkConnection` (13), `BeginLinkSend` (16), `PollLinkSend` (119), `BeginLinkReceive` (17), `PollLinkReceive` (108).
 - **Medium:** `AnimateBattleCombinationDeparture` (165) and `AnimateBattleCombinationArrival` (338) in `battle/combinations/`; `ApplyBattleAuxiliaryPilotEffects` (502); `RollBattleActionOutcomes` (562); `SelectPlayerBattleDeckCommand` (769); `PrepareBattleDeckCommandData` (892); `PresentQueuedBattleEffectResults` (914, `func_080C5DB4`).
 - **Large:** `ShowBattleUnitStatusViewer` (1073), `ProcessBattleOutcomeAndRewards` (2459), `ExecuteBattleDeckCommand` (5825).
-- **Hazard:** the real `BuildBattleTargetPreview` (compiled) calls the *shimmed* `CalculateBattleHitRate`/`CalculateBattleDamage` with the real argument order, so their first parameter is the attacker side, not a stats address. Side 0 hits the shim's `== 0` early return; side 1 would dereference GBA address 1. Port the real functions before any enemy-side `BuildBattleActionChoices` call.
-- **Not called by `RunBattle` directly but needed by the above:** `CalculateBattleHitRate` (753) and `CalculateBattleDamage` (250) (these still have fake shims taking different arguments).
 - Dependencies are transitive: each target above may pull in more uncompiled callees, so re-run the check after each port.
 
 ### Known stubs that real battle code calls
@@ -48,7 +46,7 @@ Run after every batch:
 cargo test
 ```
 - `.cargo/config.toml` sets `ZOIDS_STRICT_CALLBACKS = "1"` by default.
-- `build.rs` must pass `run_static_porting_checks()` with zero warnings, and all 70 tests (`ppu::tests::*`, `ffi::tests::*`, and `ffi::tests::battle_c::*`) must pass.
+- `build.rs` must pass `run_static_porting_checks()` with zero warnings, and all 92 tests (`ppu::tests::*`, `ffi::tests::*`, and `ffi::tests::battle_c::*`) must pass.
 - `ffi::tests::battle_c::*` (in `src/ffi.rs`) call the ported battle C directly through FFI by `func_08...` alias and poke/read GBA memory at its real fixed addresses (RAM, ROM, sprites). When you port a function, add tests there; a good check is to mutate the C and confirm a test fails (beware equivalent mutants). They `return` early if no ROM is loaded, so a missing `ZoidsLegacy.gba` makes them pass vacuously.
 - Known open question: `AddBattleEffect`'s slot scan can reach index 32 (one past `effects[]`) because it wraps only when `slot > 0x1F`; the C matches the m2c output but is untested for a full table.
 

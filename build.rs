@@ -13,6 +13,8 @@ const DECOMP_M1_SOURCES: &[&str] = &[
     "battle/apply_battle_equipment_effects.c",
     "battle/append_random_battle_action.c",
     "battle/build_battle_action_choices.c",
+    "battle/calculate_battle_damage.c",
+    "battle/calculate_battle_hit_rate.c",
     "battle/build_battle_equipment_stats.c",
     "battle/get_battle_row_distance.c",
     "battle/is_battle_target_in_range.c",
