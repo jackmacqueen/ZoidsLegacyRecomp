@@ -10,6 +10,7 @@ const DECOMP_M1_SOURCES: &[&str] = &[
     // Battle
     "battle/add_battle_effect.c",
     "battle/append_battle_action_selection.c",
+    "battle/apply_battle_equipment_effects.c",
     "battle/append_random_battle_action.c",
     "battle/apply_battle_derived_stat_effects.c",
     "battle/apply_battle_passive_equipment_effects.c",
@@ -66,6 +67,7 @@ const DECOMP_M1_SOURCES: &[&str] = &[
     "battle/turn_order/battle_turn_no_op.c",
     "battle/turn_order/build_battle_turn_order.c",
     "battle/turn_order/insert_battle_unit_turn_order_entries.c",
+    "battle/turn_order/remove_battle_unit_from_turn_order.c",
     "battle/turn_order/set_battle_turn_order_entry.c",
     "battle/hide_battle_unit_sprites.c",
     "battle/initialize_battle_field_display.c",
@@ -1222,12 +1224,18 @@ fn strip_comments(src: &str) -> String {
 /// Detect the actual ELF symbol emitted by a `.c` file for a given function name.
 fn detect_defined_symbol(src: &str, func_name: &str) -> Option<String> {
     let cleaned = strip_comments(src);
-    let no_pp: String = cleaned
-        .lines()
-        .filter(|l| !l.trim_start().starts_with('#'))
-        .collect::<Vec<_>>()
-        .join("\n");
-    let collapsed = no_pp.replace('\n', " ");
+    // Drop preprocessor directives, including backslash-continued macro bodies,
+    // so a trailing `} while (0)` from a macro is not mistaken for a prefix.
+    let mut kept: Vec<&str> = Vec::new();
+    let mut in_directive = false;
+    for l in cleaned.lines() {
+        if in_directive || l.trim_start().starts_with('#') {
+            in_directive = l.trim_end().ends_with('\\');
+            continue;
+        }
+        kept.push(l);
+    }
+    let collapsed = kept.join("\n").replace('\n', " ");
     let pattern = format!("{func_name}(");
     let mut search_from = 0;
     let mut has_plain_def = false;

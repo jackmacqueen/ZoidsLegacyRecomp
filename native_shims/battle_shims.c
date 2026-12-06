@@ -89,10 +89,6 @@ extern s32 EventCreateBattleUnitSpriteAtPosition(s32 script_slot, void **script_
 
 extern void UpdateBattleUnitGaugeGraphics(void) asm("func_080BAB3C");
 
-void ApplyBattleEquipmentEffects(void *cmds, s32 side, s32 slot, s32 target_side, s32 target_slot) asm("func_080BEE04");
-void ApplyBattleEquipmentEffects(void *cmds, s32 side, s32 slot, s32 target_side, s32 target_slot) {
-    (void)cmds; (void)side; (void)slot; (void)target_side; (void)target_slot;
-}
 
 s16 CalculateBattleHitRate(u32 eq_stats_addr, u32 atk_side, u32 atk_slot, u32 def_side, u32 def_slot, u32 p5, u32 p6) asm("func_080E7C18");
 s16 CalculateBattleHitRate(u32 eq_stats_addr, u32 atk_side, u32 atk_slot, u32 def_side, u32 def_slot, u32 p5, u32 p6) {

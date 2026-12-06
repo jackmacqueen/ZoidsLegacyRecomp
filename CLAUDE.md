@@ -12,8 +12,8 @@ Read `DESHIMMING_GUIDE.md` for the full breakdown of which shims stay permanentl
 
 ### Current Shim Status
 - `native_shims/field_shims.c` — **Done** (file deleted).
-- `native_shims/battle_shims.c` — **5 remaining**: `ApplyBattleEquipmentEffects`, `CalculateBattleHitRate`, `CalculateBattleDamage`, `InitializePlayerBattleUnits`, `RunBattle`. Already de-shimmed (real decomp C): `CreateBattleUnitSprites`, `ConfigureBattleUnitSprites`, `UpdateBattleUnitSpriteMotion`, `StartBattleCameraTransition`.
-- `native_shims/pause_menu_shims.c` — **9 remaining**: `RemoveBattleEffect_gba`, `RunRecoveryItemMenu`, `DrawEquipmentStats`, `ShowZoidModelStatsAndEquipment`, `RunZoidDataMenu`, `RunPlayerEquipmentMenu`, `RunPlayerPilotAssignmentMenu`, `RunPlayerTeamFormationMenu`, `RunPauseMenu`.
+- `native_shims/battle_shims.c` — **4 remaining**: `CalculateBattleHitRate`, `CalculateBattleDamage`, `InitializePlayerBattleUnits`, `RunBattle`. Already de-shimmed (real decomp C): `ApplyBattleEquipmentEffects`, `CreateBattleUnitSprites`, `ConfigureBattleUnitSprites`, `UpdateBattleUnitSpriteMotion`, `StartBattleCameraTransition`.
+- `native_shims/pause_menu_shims.c` — **8 remaining**: `RunRecoveryItemMenu`, `DrawEquipmentStats`, `ShowZoidModelStatsAndEquipment`, `RunZoidDataMenu`, `RunPlayerEquipmentMenu`, `RunPlayerPilotAssignmentMenu`, `RunPlayerTeamFormationMenu`, `RunPauseMenu`.
 - `native_shims/shop_shims.c` — **7 remaining**: `RunItemShop`, `RunEquipmentShop`, `RunDestroyedZoidRepairMenu`, `RunZoidDevelopmentMenu`, `RunZoidSaleMenu`, `RunZoidCauDevelopmentMenu`, `RunZoidCustomizationMenu`.
 - **Keep permanently (do NOT de-shim):** `native_bridge.c`, `bios_shims.c`, `task_scheduler.c`, `audio_stubs.c`, `sram_and_menus.c`, and the hardware/64-bit ABI bridges in `native_overrides.c`.
 
@@ -24,7 +24,8 @@ Remaining `RunBattle` dependencies to migrate (see `vendor/ZoidsLegacyDecomp/src
 - **Link-mode stubs in `RunBattle`:** `StopLinkConnection` (`func_0809AEA0`), `BeginLinkSend` (`func_0809AEC0`), `PollLinkSend` (`func_0809AEF4`), `BeginLinkReceive` (`func_0809B00C`), `PollLinkReceive` (`func_0809B040`), `WriteSaveBlock6` (`func_08094110`).
 
 ### Already ported (no shim existed)
-- `AddBattleEffect` (`func_080BE65C`) is now compiled from `battle/add_battle_effect.c`.
+- `AddBattleEffect` (`func_080BE65C`) and `RemoveBattleUnitFromTurnOrder` (`func_080C02B4`) are now compiled from the decomp.
+- Linker aliases (`func_08...`) are generated automatically from `source-map.csv` by `build.rs` when the decomp file defines the function; no hand-written wrapper is needed. (`detect_defined_symbol` now skips multi-line `#define` bodies, which previously hid definitions that followed a `do {} while (0)` macro.)
 
 ## Porting Rules (64-bit Host + C89)
 `build.rs` compiles `DECOMP_M1_SOURCES` with `-std=gnu89` and runs `run_static_porting_checks()` on every build:

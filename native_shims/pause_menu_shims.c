@@ -76,11 +76,6 @@ extern void EquipPlayerZoid(u8 eq_id, u8 zoid_slot, u8 eq_slot) asm("func_080E5E
 extern void AssignPlayerPilotToZoid(u8 pilot_slot, u8 zoid_slot) asm("func_080E6FA0");
 extern s32 AssignZoidToPlayerTeam(s32 team_slot, s32 zoid_slot) asm("func_080E5FA8");
 extern s32 RemoveZoidFromPlayerTeam(s32 team_slot) asm("func_080E6020");
-extern void RemoveBattleEffect(u32 side_arg, u32 unit_slot_arg, u32 effect_slot_arg);
-void RemoveBattleEffect_gba(u32 side_arg, u32 unit_slot_arg, u32 effect_slot_arg) asm("func_080BF514");
-void RemoveBattleEffect_gba(u32 side_arg, u32 unit_slot_arg, u32 effect_slot_arg) {
-    RemoveBattleEffect(side_arg, unit_slot_arg, effect_slot_arg);
-}
 
 extern void YieldTaskForUpdates(u16 frames) asm("func_080ED17C");
 extern void PrintWindowNumber(s32 value, u8 digit_width, u8 text_color, u8 format_flags, s32 window_id) asm("func_080984C4");
