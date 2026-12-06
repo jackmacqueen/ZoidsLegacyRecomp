@@ -6626,5 +6626,130 @@ mod tests {
             wr8(STORY_SETUP + 5, 0);
         }
 
+
+        // ---- equipment info window ----
+        unsafe extern "C" {
+            #[link_name = "func_080CB490"]
+            fn show_action_equipment_info();
+            #[link_name = "func_080981F0"]
+            fn print_window_text_at(text: u32, color: u8, window: u8, column: u16, row: u16);
+            #[link_name = "func_0809844C"]
+            fn print_window_number_at(value: i32, digits: u8, color: u8, format: u8, window: u8, column: u16, row: u16);
+        }
+        fn info_window_snapshot() -> Vec<u8> {
+            let w = unsafe { get_window(2) } as u32;
+            (0..0x4D0).map(|i| rd8(w + i)).chain((0..0xC80).map(|i| rd8(QUOTE_GLYPH_TILES + i))).collect()
+        }
+        fn reset_info_window() {
+            prepare_quote_window();
+            let w = unsafe { get_window(2) } as u32;
+            wr16(w + 8, 28);
+            wr16(w + 10, 8);
+            unsafe { clear_window(2) };
+        }
+        fn stage_info_item(item: u32) {
+            weapon_unit(item);
+            wr8(SCENE_SIDE, 0);
+            wr8(SCENE_SIDE + 1, 0);
+            wr8(SELECTION_RAM, 0);
+            wr8(SELECTION_RAM + 1, 0);
+        }
+
+        /// Replays by hand what the info window should show for the record in the stat buffer.
+        fn replay_info(item_id: u16) {
+            let flags = rd16(STAT_BUFFER + 2);
+            let attributes = rd32(STAT_BUFFER + 4);
+            let (range, area) = (rd8(STAT_BUFFER + 8), rd8(STAT_BUFFER + 9));
+            let power = rd16(STAT_BUFFER + 0xA) as i16 as i32;
+            let secondary = rd16(STAT_BUFFER + 0xC) as i16 as i32;
+            let ep = rd16(STAT_BUFFER + 0x10) as i16 as i32;
+            let text = |t: u32, col: u16, row: u16| unsafe { print_window_text_at(t, 0, 2, col, row) };
+            let number = |v: i32, digits: u8, fmt: u8, col: u16, row: u16| unsafe { print_window_number_at(v, digits, 0, fmt, 2, col, row) };
+            if flags & 1 == 0 {
+                unsafe { run_menu_script(0x0800_408F_usize) };
+                number(power, 4, 0xA, 6, 2);
+                number(secondary, 3, 0xA, 6, 3);
+            } else {
+                unsafe { run_menu_script(0x0800_40B9_usize) };
+                // (label, second label, number columns: format, column, digits)
+                let kind = (attributes & 0xFF) as u32;
+                let wide = (0xEu8, 5u16, 4u8);
+                let medium = (0xAu8, 6u16, 4u8);
+                let small = (0xAu8, 7u16, 3u8);
+                // (kind, first label, optional (second label, row of its number), layout, negate)
+                let table: [(u32, u32, Option<(u32, u16)>, (u8, u16, u8), bool); 22] = [
+                    (1, 0x0810_8B5C, None, wide, false),
+                    (2, 0x0810_8B5C, Some((0x0810_8B60, 2)), wide, false),
+                    (3, 0x0810_8B64, None, wide, false),
+                    (4, 0x0810_8B68, None, wide, false),
+                    (5, 0x0810_8B64, Some((0x0810_8B68, 3)), wide, false),
+                    (6, 0x0810_8B6C, None, wide, false),
+                    (7, 0x0810_8B70, None, wide, false),
+                    (8, 0x0810_8B6C, Some((0x0810_8B70, 3)), wide, false),
+                    (9, 0x0810_8B70, None, wide, true),
+                    (10, 0x0810_8B74, None, wide, false),
+                    (11, 0x0810_8B7C, None, wide, false),
+                    (12, 0x0810_8B80, None, wide, false),
+                    (13, 0x0810_8B88, None, wide, false),
+                    (14, 0x0810_8B90, None, wide, false),
+                    (15, 0x0810_8B88, Some((0x0810_8B90, 3)), wide, false),
+                    (16, 0x0810_8B98, None, wide, false),
+                    (17, 0x0810_8B9C, None, wide, false),
+                    (18, 0x0810_8B98, Some((0x0810_8B9C, 3)), wide, false),
+                    (19, 0x0810_8BA0, None, medium, false),
+                    (20, 0x0810_8BA4, None, medium, false),
+                    (21, 0x0810_8BAC, None, small, false),
+                    (22, 0x0810_8BB4, None, (0, 0, 0), false),
+                ];
+                if let Some((_, label, second, (fmt, col, digits), negate)) = table.iter().find(|e| e.0 == kind).copied() {
+                    text(label, 0, 2);
+                    if kind != 22 { number(if negate { -power } else { power }, digits, fmt, col, 2); }
+                    if let Some((second_label, row)) = second {
+                        text(second_label, 0, 3);
+                        number(secondary, digits, fmt, col, row);
+                    }
+                }
+                if attributes & 0x1000 != 0 { text(0x0810_8BC0, 2, 3); }
+            }
+            if flags & 4 != 0 {
+                if range < 6 { text(0x0810_8BCC + range as u32 * 4, 6, 4); }
+            } else {
+                text(0x0810_8BE4, 4, 4);
+            }
+            match area {
+                0..=5 => unsafe { print_window_text(0x0810_8BEC + area as u32 * 4, 0, 2) },
+                7 => text(0x0810_8C04, 3, 4),
+                6 => text(0x0810_8C0C, 3, 4),
+                _ => {}
+            }
+            number(ep, 3, 0xA, 7, 5);
+            text(rd32(0x087E_E170 + item_id as u32 * 4), 0, 0);
+        }
+
+        #[test]
+        fn the_equipment_info_window_describes_every_catalog_item() {
+            let Some(_guard) = setup() else { return };
+            let mut seen_kinds = std::collections::BTreeSet::new();
+            let mut distinct = std::collections::BTreeSet::new();
+            let mut checked = 0;
+            for item in 1..700u32 {
+                stage_info_item(item);
+                reset_info_window();
+                unsafe { show_action_equipment_info() };
+                let actual = info_window_snapshot();
+                // rebuild the same stats so the replay can read them from the buffer
+                let built_id = unsafe { build_battle_equipment_stats(0, 0, 0, 0, STAT_BUFFER as usize) };
+                reset_info_window();
+                replay_info(built_id);
+                let expected = info_window_snapshot();
+                assert!(actual == expected, "item {item}");
+                if rd16(STAT_BUFFER + 2) & 1 != 0 { seen_kinds.insert(rd32(STAT_BUFFER + 4) & 0xFF); }
+                distinct.insert(actual);
+                checked += 1;
+            }
+            assert!(checked > 600);
+            assert!(seen_kinds.len() >= 20, "the catalog exercises most command kinds: {seen_kinds:?}");
+            assert!(distinct.len() > 100, "different items show different things");
+        }
     }
 }
