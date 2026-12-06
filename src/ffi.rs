@@ -6751,5 +6751,147 @@ mod tests {
             assert!(seen_kinds.len() >= 20, "the catalog exercises most command kinds: {seen_kinds:?}");
             assert!(distinct.len() > 100, "different items show different things");
         }
+
+        // ---- zoid body and mount graphics ----
+        unsafe extern "C" {
+            #[link_name = "func_080D22B4"]
+            fn create_mirrored_sprite(table: u32, resource: u16, animation: u16, x: i16, y: i16, tile: u16, palette: u16, flags: i32, callback: i32, mirrored: i32) -> u32;
+            #[link_name = "func_0809A1F8"]
+            fn load_zoid_body_graphics(zoid: u32, variant: u32, char_block: u32, screen_block: u32, mirrored: u32, work: u32) -> u32;
+            #[link_name = "func_080CB340"]
+            fn load_scene_zoid_graphics(unit: u32, mirrored: i32);
+            #[link_name = "func_0809AA64"]
+            fn load_sprite_graphics(table: u32, resource: u32, tile: u32, bank: u32);
+        }
+        const BODY_WORK_BUFFER: u32 = ANIM_SCRATCH + 0x2000;
+
+        #[test]
+        fn mirrored_sprites_flip_across_the_screen() {
+            let Some(_guard) = setup() else { return };
+            for (x, flags, mirrored, expected) in [
+                (40i16, 0x1218i32, 0, 40i16), (40, 0x1218, 1, 0x100 - 40), (40, 0x0218, 1, 0xF0 - 40), (40, 0x0218, 0, 40),
+                (-8, 0x0218, 1, 0xF0 + 8), (-8, 0x1218, 1, 0x100 + 8), (-8, 0x1218, 0, -8), (40, 0x0218, 0x100, 40),
+            ] {
+                clear_anim_state();
+                let sprite = unsafe { create_mirrored_sprite(0x087A_C2BC, 2, 0, x, 25, 0x80, 1, flags, 0, mirrored) };
+                assert_ne!(sprite, 0);
+                assert_eq!((rd16(sprite + 4) as i16, rd16(sprite + 6) as i16), (expected, 25), "x {x} flags {flags:#x} mirrored {mirrored}");
+                assert_eq!(rd16(sprite + 0xE), 0x80, "tile offset passes through");
+            }
+        }
+
+        fn body_tilemap(block: u32) -> Vec<u16> { (0..16 * 32).map(|i| rd16(0x0600_0000 + block * 0x800 + i * 2)).collect() }
+
+        #[test]
+        fn zoid_bodies_load_their_tiles_and_a_mirrored_tilemap() {
+            let Some(_guard) = setup() else { return };
+            let zoid = 0x1Au32;
+            for variant in [0u32, 1] {
+                clear_anim_state();
+                for i in 0..0x1000 { wr8(0x0600_0000 + 5 * 0x800 + i, 0xAA); }
+                for i in 0..0x2000 { wr8(0x0600_4000 + i, 0xAA); wr8(0x0601_0000 + i, 0); }
+                for i in 0..0x20 { wr8(0x0500_0200 + i, 0); }
+                let group = unsafe { load_zoid_body_graphics(zoid, variant, 2, 5, 0, BODY_WORK_BUFFER) };
+                assert!((0..0x2000).all(|i| rd8(0x0600_4000 + i) == 0xAA), "tiles for character block 2 do not land in block 1");
+                assert!((0..0x400).any(|i| rd8(0x0601_0000 + i) != 0), "sprite tiles start at the object VRAM base");
+                assert!((0..0x20).any(|i| rd8(0x0500_0200 + i) != 0), "the object palette starts at 0x05000200");
+                let plain = body_tilemap(5);
+                assert!(plain.iter().any(|&t| t != 0xAAAA), "variant {variant}: tilemap written");
+                assert!((0x400..0x1000).step_by(2).all(|o| rd16(0x0600_0000 + 5 * 0x800 + o) == 0), "the words after the tilemap are cleared");
+                assert_eq!(rd32(group) & 2, 0, "unmirrored sprite group");
+                let tiles: Vec<u8> = (0..0x2000).map(|i| rd8(0x0600_8000 + i)).collect();
+                assert!(tiles.iter().any(|&b| b != 0), "background tiles go to character block 2");
+                clear_anim_state();
+                let group = unsafe { load_zoid_body_graphics(zoid, variant, 2, 5, 1, BODY_WORK_BUFFER) };
+                assert_ne!(rd32(group) & 2, 0, "mirrored sprite group");
+                let mirrored = body_tilemap(5);
+                for row in 0..16usize {
+                    for col in 0..32usize {
+                        assert_eq!(mirrored[row * 32 + col], plain[row * 32 + 31 - col] ^ 0x400, "row {row} col {col}");
+                    }
+                }
+            }
+        }
+
+        #[test]
+        fn zoid_body_palettes_depend_on_the_variant_and_zoids_without_sprites_make_no_group() {
+            let Some(_guard) = setup() else { return };
+            let pal = |base: u32| (0..16).map(|i| rd16(base + i * 2)).collect::<Vec<_>>();
+            clear_anim_state();
+            unsafe { load_zoid_body_graphics(0x1A, 0, 1, 5, 0, BODY_WORK_BUFFER) };
+            let (bg0, obj0) = (pal(0x0500_0000), pal(0x0500_0200));
+            let variants_differ = (1..4u32).any(|v| {
+                clear_anim_state();
+                unsafe { load_zoid_body_graphics(0x1A, v, 1, 5, 0, BODY_WORK_BUFFER) };
+                pal(0x0500_0000) != bg0 || pal(0x0500_0200) != obj0
+            });
+            assert!(variants_differ, "a different variant loads different colours");
+            // a zoid whose graphics entry has no sprite tiles gets no group
+            let none = (0..0x80u32).find(|&z| rd32(0x087A_5CF0 + z * 12 + 8) == 0 && rd32(0x087A_5CF0 + z * 12) != 0);
+            if let Some(zoid) = none {
+                clear_anim_state();
+                assert_eq!(unsafe { load_zoid_body_graphics(zoid, 0, 1, 5, 0, BODY_WORK_BUFFER) }, 0, "zoid {zoid:#x}");
+            }
+            clear_anim_state();
+            let with = (0..0x80u32).find(|&z| rd32(0x087A_5CF0 + z * 12 + 8) != 0).expect("a zoid with sprites");
+            assert_ne!(unsafe { load_zoid_body_graphics(with, 0, 1, 5, 0, BODY_WORK_BUFFER) }, 0);
+        }
+
+        #[test]
+        fn scene_zoid_graphics_place_each_mounted_weapon_sprite() {
+            let Some(_guard) = setup() else { return };
+            let unit = ANIM_SCRATCH + 0x1300;
+            for mirrored in [0i32, 1] {
+                for (ids, zoid) in [([5u16, 6, 7], 0x1Au8), ([99, 1, 50], 0x40), ([0, 101, 3], 0x41), ([7, 0, 0xFFFF], 0x1A)] {
+                    clear_anim_state();
+                    for i in 0..0x60 { wr8(unit + i, 0); }
+                    wr8(unit, zoid);
+                    wr8(unit + 1, 0);
+                    for (m, id) in ids.iter().enumerate() {
+                        wr16(unit + 0x52 + m as u32 * 4, *id);
+                    }
+                    for m in 0..3 { wr32(0x0203_3F40 + m * 4, 0xDEAD); }
+                    for i in 0..0x4000 { wr8(0x0601_0000 + i, 0); }
+                    for i in 0..0x60 { wr8(0x0500_0200 + i, 0); }
+                    unsafe { load_scene_zoid_graphics(unit, mirrored) };
+                    let snapshot = || -> Vec<u8> { (0..0x4000u32).map(|i| rd8(0x0601_0000 + i)).chain((0..0x60u32).map(|i| rd8(0x0500_0200 + i))).collect() };
+                    let loaded = snapshot();
+                    clear_anim_state();
+                    for i in 0..0x4000 { wr8(0x0601_0000 + i, 0); }
+                    for i in 0..0x60 { wr8(0x0500_0200 + i, 0); }
+                    unsafe { load_zoid_body_graphics(zoid as u32, 0, 1, 0, mirrored as u32, 0x0200_2880) };
+                    for m in 0..3u32 {
+                        let id = ids[m as usize] as u32;
+                        if (1..=100).contains(&id) {
+                            unsafe { load_sprite_graphics(0x087A_BC6C, (id * 2 + (m != 0) as u32) & 0xFF, m * 0x80, m) };
+                        }
+                    }
+                    assert_eq!(loaded, snapshot(), "mirrored {mirrored} {ids:?}: the mount graphics are loaded for each weapon");
+                    clear_anim_state();
+                    unsafe { load_scene_zoid_graphics(unit, mirrored) };
+                    assert_ne!(rd32(0x0203_3F3C), 0xDEAD);
+                    for m in 0..3u32 {
+                        let object = rd32(0x0203_3F40 + m * 4);
+                        let id = ids[m as usize];
+                        if !(1..=100).contains(&id) {
+                            assert_eq!(object, 0, "mirrored {mirrored} mount {m} id {id}: nothing to show");
+                            continue;
+                        }
+                        assert_ne!(object, 0, "mirrored {mirrored} mount {m} id {id}");
+                        let pos = 0x087E_C38C + zoid as u32 * 32 + m * 4;
+                        let mut x = rd16(pos) as i16 as i32;
+                        let y = rd16(pos + 2) as i16 as i32;
+                        if m == 2 { x -= rd16(0x087A_C90C + rd16(unit + 0x5A) as u32 * 2) as i16 as i32; }
+                        let x = x as i16 as i32;
+                        let shown = if mirrored != 0 { 0x100 - x } else { x };
+                        assert_eq!((rd16(object + 4) as i16 as i32, rd16(object + 6) as i16 as i32), (shown, y), "mirrored {mirrored} mount {m} id {id}");
+                        assert_eq!(rd16(object + 0xE) as u32, m * 0x80, "tile offset of mount {m}");
+                        assert_eq!(rd8(object + 0x10) as u32, m, "palette bank of mount {m}");
+                        let priority = rd8(0x087E_D68C + zoid as u32 * 3 + m) as u32;
+                        assert_eq!(rd32(object) & 0x9FFE, (priority << 6) | 0x1218 | if mirrored != 0 { 0x8000 } else { 0 }, "mirrored {mirrored} mount {m} flags");
+                    }
+                }
+            }
+        }
     }
 }
