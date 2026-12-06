@@ -38,6 +38,7 @@ const DECOMP_M1_SOURCES: &[&str] = &[
     "battle/deck_commands/append_selected_deck_command_rows.c",
     "battle/deck_commands/edit_player_deck_commands.c",
     "battle/deck_commands/select_player_battle_deck_command.c",
+    "game/modes/run_battle.c",
     "battle/deck_commands/show_deck_command_description.c",
     "battle/does_player_team_meet_battle_rule.c",
     "battle/draw_battle_gauge_fill.c",
