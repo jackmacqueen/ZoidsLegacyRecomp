@@ -63,6 +63,7 @@ const DECOMP_M1_SOURCES: &[&str] = &[
     "battle/no_op_battle_target_selection_icon_update.c",
     "battle/destroy_battle_target_selection_icons.c",
     "battle/start_battle_animation.c",
+    "battle/update_battle_target_preview_number_sprites.c",
     "battle/emit_battle_phalanx_streak_particles.c",
     "battle/emit_battle_streak_particles_around_group.c",
     "battle/load_battle_streak_particle_graphics.c",

@@ -6297,5 +6297,105 @@ mod tests {
             }
             assert!(seen[0] != seen[1] || seen[1] != seen[2], "the variant chooses which resource is loaded");
         }
+
+        // ---- target preview numbers ----
+        unsafe extern "C" {
+            #[link_name = "func_080CD410"]
+            fn update_preview_numbers(group: u32);
+        }
+        const PREVIEW_GROUP: u32 = ANIM_SCRATCH + 0x1700;
+        const PREVIEW_TEXT: u32 = 0x0203_0564;
+        fn preview_group(current: [i32; 2], target: [i32; 2], x: i32, y: i32) {
+            clear_anim_state();
+            wr32(PREVIEW_GROUP, 1);
+            wr32(PREVIEW_GROUP + 4, x as u32);
+            wr32(PREVIEW_GROUP + 8, y as u32);
+            for i in 0..32 { wr32(PREVIEW_GROUP + 12 + i * 4, 0); }
+            for i in 0..2 {
+                wr32(PREVIEW_GROUP + 0x8C + i * 4, current[i as usize] as u32);
+                wr32(PREVIEW_GROUP + 0x94 + i * 4, target[i as usize] as u32);
+            }
+        }
+        fn preview_current(row: u32) -> i32 { s(PREVIEW_GROUP + 0x8C + row * 4) }
+        fn preview_slot(i: u32) -> u32 { rd32(PREVIEW_GROUP + 12 + i * 4) }
+        fn preview_glyph_for(c: u8) -> Option<u16> {
+            match c {
+                b'0'..=b'9' => Some(c.wrapping_add(0xF0) as u16),
+                b'A'..=b'Z' => Some((c - b'A') as u16),
+                b'+' => Some(0x1A), b'-' => Some(0x1B), b'/' => Some(0x1C), b'<' => Some(0x1D), b'>' => Some(0x1E),
+                0xA0 => Some(0x1F), b'%' => Some(0x2A), b'?' => Some(0x2B),
+                _ => None,
+            }
+        }
+
+        #[test]
+        fn preview_numbers_count_toward_their_targets_in_distance_dependent_steps() {
+            let Some(_guard) = setup() else { return };
+            // (current, target, expected current after one update)
+            for (current, target, next) in [
+                (0, 5000, 1000), (0, 0x7D0, 1000), (0, 0x7CF, 100), (0, 200, 100), (0, 199, 10), (0, 20, 10), (0, 19, 1),
+                (0, 1, 1), (7, 7, 7), (3000, 3001, 3001), (50, 5000, 1050),
+            ] {
+                preview_group([current, 0], [target, 0], 10, 20);
+                wr32(PREVIEW_GROUP + 0x94 + 4, -1i32 as u32);
+                unsafe { update_preview_numbers(PREVIEW_GROUP) };
+                assert_eq!(preview_current(0), next, "{current} -> {target}");
+            }
+            preview_group([0, 5], [10, 90], 10, 20);
+            unsafe { update_preview_numbers(PREVIEW_GROUP) };
+            assert_eq!((preview_current(0), preview_current(1)), (1, 15), "each row steps on its own");
+        }
+
+        #[test]
+        fn preview_numbers_draw_each_character_as_a_glyph_sprite() {
+            let Some(_guard) = setup() else { return };
+            preview_group([1234, 100], [1234, 100], 30, 40);
+            unsafe { update_preview_numbers(PREVIEW_GROUP) };
+            // after the second row the buffer holds the percentage text; the first row's text is gone,
+            // so check each sprite against the characters the number would format to
+            let row1: Vec<u8> = (0..8).map(|i| rd8(PREVIEW_TEXT + i)).take_while(|&c| c != 0).collect();
+            assert_eq!(row1, b"100%".to_vec(), "three digits and a percent sign");
+            let row1_glyphs: Vec<(u32, u16)> = row1.iter().enumerate().filter_map(|(i, &c)| preview_glyph_for(c).map(|g| (i as u32, g))).collect();
+            for (column, glyph) in &row1_glyphs {
+                let sprite = preview_slot(4 + column);
+                assert_ne!(sprite, 0, "row 1 column {column}");
+                assert_eq!(rd16(sprite + 0x12), *glyph, "row 1 column {column} glyph");
+                assert_eq!((rd16(sprite + 4) as i16 as i32, rd16(sprite + 6) as i16 as i32), (30 + *column as i32 * 6, 40 + 8), "row 1 column {column} position");
+            }
+            // row 0: four digits "1234"
+            let digits: Vec<u32> = (0..4).map(|i| preview_slot(i)).collect();
+            assert!(digits.iter().all(|&d| d != 0));
+            for (i, sprite) in digits.iter().enumerate() {
+                assert_eq!(rd16(sprite + 0x12), (b'1' + i as u8).wrapping_add(0xF0) as u16, "digit {i}");
+                assert_eq!((rd16(sprite + 4) as i16 as i32, rd16(sprite + 6) as i16 as i32), (30 + i as i32 * 6, 40), "digit {i} position");
+            }
+            assert_eq!((0..8).filter(|&i| preview_slot(4 + i) != 0).count(), row1_glyphs.len(), "one sprite per drawable character");
+        }
+
+        #[test]
+        fn preview_numbers_show_unknown_text_and_clear_old_sprites() {
+            let Some(_guard) = setup() else { return };
+            preview_group([0, 0], [-1, -1], 0, 0);
+            for i in 0..8 { wr8(PREVIEW_TEXT + i, 0xEE); }
+            wr32(PREVIEW_GROUP + 12, fake_sprite(3));
+            wr32(fake_sprite(3), 1);
+            wr32(PREVIEW_GROUP + 12 + 31 * 4, fake_sprite(4));
+            wr32(fake_sprite(4), 1);
+            unsafe { update_preview_numbers(PREVIEW_GROUP) };
+            assert_eq!(rd32(fake_sprite(3)) & 1, 0, "first old glyph destroyed");
+            assert_eq!(rd32(fake_sprite(4)) & 1, 0, "last old glyph destroyed");
+            let unknown: Vec<u8> = (0..5).map(|i| rd8(0x0810_8C18 + i)).collect();
+            let shown: Vec<u8> = (0..5).map(|i| rd8(PREVIEW_TEXT + i)).collect();
+            assert_eq!(shown, unknown, "unknown values copy the unknown text");
+            assert_eq!((preview_current(0), preview_current(1)), (0, 0), "unknown targets leave the counters alone");
+            // a first target of zero draws nothing, but still clears the old sprites
+            preview_group([5, 5], [0, 50], 0, 0);
+            wr32(PREVIEW_GROUP + 12 + 8, fake_sprite(5));
+            wr32(fake_sprite(5), 1);
+            unsafe { update_preview_numbers(PREVIEW_GROUP) };
+            assert_eq!(rd32(fake_sprite(5)) & 1, 0);
+            assert_eq!((preview_current(0), preview_current(1)), (5, 5));
+            assert!((0..32).all(|i| preview_slot(i) == fake_sprite(5) || preview_slot(i) == 0));
+        }
     }
 }
