@@ -5553,5 +5553,603 @@ mod tests {
             }
             unsafe { destroy_cursor_sprites() };
         }
+
+        // ---- animation camera ----
+        unsafe extern "C" {
+            #[link_name = "func_080D12DC"]
+            fn update_animation_camera();
+            #[link_name = "func_080D12A0"]
+            fn set_animation_camera_mode(mode: u8, parameter: i32);
+            #[link_name = "func_080D0AE4"]
+            fn equipment_animation_ready() -> i32;
+            #[link_name = "func_08092A90"]
+            fn sin256(angle: i32) -> i32;
+            #[link_name = "func_08092ADC"]
+            fn cos256(angle: i32) -> i32;
+        }
+        const CAM_MODE: u32 = 0x0203_4030;
+        const CAM_ZSCROLL: u32 = 0x0203_4034;
+        const CAM_TSCROLL: u32 = 0x0203_4038;
+        const CAM_STEP: u32 = 0x0203_403C;
+        const CAM_BGSTEP: u32 = 0x0203_4040;
+        const CAM_SHAKE_X: u32 = 0x0203_4044;
+        const CAM_SHAKE_Y: u32 = 0x0203_4048;
+        const CAM_PARAM: u32 = 0x0203_404C;
+        const CAM_FRAME: u32 = 0x0203_4054;
+        const SHAKE_TABLE: u32 = 0x087A_2A24;
+
+        fn s(a: u32) -> i32 { rd32(a) as i32 }
+        fn cam_start(mode: u8, kind: u8, side: u8) {
+            wr8(BATTLE_SETUP + 2, kind);
+            wr8(SCENE_SIDE, side);
+            wr8(CAM_MODE, mode);
+            wr8(CAM_FRAME, 0);
+            for a in [CAM_ZSCROLL, CAM_TSCROLL, CAM_STEP, CAM_BGSTEP, CAM_SHAKE_X, CAM_SHAKE_Y, CAM_PARAM] { wr32(a, 0); }
+        }
+        fn cam_step() { unsafe { update_animation_camera() } }
+        fn scroll0() -> i32 { s(CAMERA_SCROLL) }
+        fn scroll4() -> i32 { s(CAMERA_SCROLL + 16) }
+
+        #[test]
+        fn an_idle_or_unknown_camera_mode_only_rebuilds_the_scroll_registers() {
+            let Some(_guard) = setup() else { return };
+            for mode in [0u8, 17, 200] {
+                cam_start(mode, 0, 0);
+                wr32(CAM_ZSCROLL, 1000); wr32(CAM_TSCROLL, 2000); wr32(CAM_STEP, 30); wr32(CAM_BGSTEP, -7i32 as u32);
+                wr32(CAM_SHAKE_X, 5); wr32(CAM_SHAKE_Y, 9);
+                cam_step();
+                assert_eq!(s(CAM_ZSCROLL), 1000 + 30 - 7, "mode {mode}");
+                assert_eq!(s(CAM_TSCROLL), 2000 - 7);
+                assert_eq!((scroll0(), scroll4()), (1023 + 5, 1993 + 9));
+            }
+            cam_start(0, 0, 1);
+            wr32(CAM_ZSCROLL, 1000); wr32(CAM_TSCROLL, 2000); wr32(CAM_STEP, 30); wr32(CAM_BGSTEP, -7i32 as u32);
+            wr32(CAM_SHAKE_X, 5); wr32(CAM_SHAKE_Y, 9);
+            cam_step();
+            assert_eq!((scroll0(), scroll4()), (0x1000 - 5 - 1023, 0x1000 - 9 - 1993), "the other side mirrors the scroll");
+        }
+
+        #[test]
+        fn the_default_camera_modes_set_the_scroll_speed_from_the_scene() {
+            let Some(_guard) = setup() else { return };
+            for (mode, kind, step) in [(1u8, 0u8, 0x80), (1, 0xD, 0x200), (15, 0, 0x280), (15, 0xD, 0x400)] {
+                cam_start(mode, kind, 0);
+                cam_step();
+                assert_eq!((s(CAM_STEP), s(CAM_BGSTEP)), (step, -step), "mode {mode} kind {kind:#x}");
+                assert_eq!(s(CAM_ZSCROLL), 0, "step + background step cancel");
+            }
+        }
+
+        #[test]
+        fn snapping_back_slides_in_halves_then_settles_and_returns_to_a_default_mode() {
+            let Some(_guard) = setup() else { return };
+            cam_start(2, 0, 0);
+            wr32(CAM_ZSCROLL, -0x2000i32 as u32);
+            cam_step();
+            assert_eq!(s(CAM_ZSCROLL), -0x2000 + 0x800, "far away: a fixed 0x800 step");
+            assert_eq!(s(CAM_TSCROLL), 0x800 - 0x80, "the terrain also gets the background step");
+            cam_start(2, 0, 0);
+            wr32(CAM_ZSCROLL, -0x1000i32 as u32);
+            cam_step();
+            assert_eq!(s(CAM_ZSCROLL), -0x1000 + 0x2000 / 4, "-0x1000 is not far: quarter of the distance");
+            assert_eq!(s(CAM_TSCROLL), 0x800 - 0x80);
+            cam_start(2, 0, 0);
+            wr32(CAM_ZSCROLL, 0x1000 - 0x100);
+            cam_step();
+            assert_eq!(s(CAM_ZSCROLL), 0x1000 - 0xC0, "quarter of 0x100 is 0x40");
+            assert_eq!(rd8(CAM_MODE), 2, "not settled yet");
+            cam_start(2, 0, 0);
+            wr32(CAM_ZSCROLL, 0x1000 - 0x80);
+            cam_step();
+            assert_eq!(rd8(CAM_MODE), 1, "within 0x80 of the centre it finishes into the default mode");
+            assert_eq!(s(CAM_ZSCROLL), 0x1000, "snaps to the centre");
+            cam_start(16, 0, 0);
+            wr32(CAM_ZSCROLL, 0x1000 - 0x40);
+            cam_step();
+            assert_eq!(rd8(CAM_MODE), 15, "the fast version returns to the fast default");
+            assert_eq!(s(CAM_STEP), 0x80 + 0x200, "step set from the fast base");
+        }
+
+        #[test]
+        fn the_camera_can_jump_straight_to_the_centre() {
+            let Some(_guard) = setup() else { return };
+            cam_start(3, 0, 0);
+            wr32(CAM_ZSCROLL, 0x300); wr32(CAM_TSCROLL, 0x500);
+            cam_step();
+            assert_eq!(s(CAM_ZSCROLL), 0x1000);
+            assert_eq!(s(CAM_TSCROLL), 0x500 + 0xD00);
+            assert_eq!(rd8(CAM_MODE), 1);
+        }
+
+        #[test]
+        fn easing_to_a_parameter_centre_stops_within_half_a_step_of_it() {
+            let Some(_guard) = setup() else { return };
+            for (param, target) in [(0i32, 0x1000 - (0x90 << 8)), (0x7F, 0x1000 - (0x11 << 8)), (0x80, 0x1000), (500, 0x1000)] {
+                cam_start(4, 0, 0);
+                wr32(CAM_PARAM, param as u32);
+                wr32(CAM_ZSCROLL, (target - 0x4000) as u32);
+                cam_step();
+                assert_eq!(s(CAM_ZSCROLL), target - 0x4000 + 0x4000 / 8, "param {param}: an eighth of the distance");
+                assert_eq!(s(CAM_TSCROLL), 0x4000 / 8);
+                assert_eq!(rd8(CAM_MODE), 4);
+            }
+            for (offset, settles) in [(-145i32, true), (-146, false), (145, true), (146, false), (0, true)] {
+                cam_start(4, 0, 0);
+                wr32(CAM_PARAM, 0x80);
+                wr32(CAM_ZSCROLL, (0x1000 + offset) as u32);
+                cam_step();
+                let moved = (-offset) / 8;
+                let after = 0x1000 + offset + moved;
+                if settles {
+                    assert_eq!((rd8(CAM_MODE), s(CAM_ZSCROLL)), (1, 0x1000), "offset {offset}");
+                } else {
+                    assert_eq!((rd8(CAM_MODE), s(CAM_ZSCROLL)), (4, after), "offset {offset}");
+                }
+            }
+        }
+
+        const MOUNT_OBJECTS_ADDR: u32 = 0x0203_3F40;
+        #[test]
+        fn a_unit_recoil_nudges_the_mount_and_dips_the_scroll_for_six_frames() {
+            let Some(_guard) = setup() else { return };
+            for side in [0u8, 1] {
+                cam_start(5, 0, 0);
+                let object = ANIM_SCRATCH + 0x1100;
+                wr16(object + 4, 100);
+                wr32(MOUNT_OBJECTS_ADDR + 4, object);
+                clear_anim_state();
+                wr8(ANIM_STATE + 1, side);
+                wr8(ANIM_STATE + 3, 1);
+                let sign = if side == 0 { 1 } else { -1 };
+                let mut x = 100i32;
+                for frame in 0..6u8 {
+                    let delta = match frame { 0 => 4, 1 => 2, 2 | 3 => 0, 4 => -4, _ => -2 } * sign;
+                    cam_step();
+                    x += delta;
+                    assert_eq!(rd16(object + 4) as i32, x, "side {side} frame {frame}");
+                    let base = if frame <= 1 { 0x80 } else { (frame as i32 - 6) * 0x200 + 0x80 };
+                    assert_eq!(s(CAM_STEP), base, "side {side} frame {frame} step");
+                    assert_eq!(rd8(CAM_FRAME), if frame == 5 { 0 } else { frame + 1 }, "the frame counter restarts when the mode changes");
+                }
+                assert_eq!(rd8(CAM_MODE), 1);
+            }
+            // slots above 2 have no mount to move
+            cam_start(5, 0, 0);
+            clear_anim_state();
+            wr8(ANIM_STATE + 3, 3);
+            wr16(ANIM_SCRATCH + 0x1100 + 4, 100);
+            wr32(MOUNT_OBJECTS_ADDR + 12, ANIM_SCRATCH + 0x1100);
+            cam_step();
+            assert_eq!(rd16(ANIM_SCRATCH + 0x1100 + 4), 100);
+            assert_eq!(s(CAM_STEP), 0x80);
+        }
+
+        #[test]
+        fn shaking_modes_play_the_shake_table_and_then_end() {
+            let Some(_guard) = setup() else { return };
+            cam_start(6, 0, 0);
+            for frame in 0..17u32 {
+                cam_step();
+                assert_eq!(s(CAM_SHAKE_X), s(SHAKE_TABLE + (frame >> 1) * 4), "frame {frame}");
+                assert_eq!(rd8(CAM_MODE), 6);
+            }
+            cam_step();
+            assert_eq!(rd8(CAM_MODE), 1, "after frame 16 the effect finishes");
+            // the object shake writes a 1/256 scaled value into the object
+            cam_start(9, 0, 0);
+            let object = ANIM_SCRATCH + 0x1200;
+            wr32(0x0203_3F4C, object);
+            for frame in 0..17u32 {
+                cam_step();
+                assert_eq!(rd16(object + 8) as i16 as i32, s(SHAKE_TABLE + (frame >> 1) * 4) / 256, "frame {frame}");
+            }
+            cam_step();
+            assert_eq!(rd8(CAM_MODE), 1);
+            // mode setter turns 6/8 into 9 for shield impacts
+            clear_anim_state();
+            wr8(ANIM_STATE + 0xD, 3);
+            for (mode, expected) in [(6u8, 6u8), (8, 8), (5, 5)] {
+                unsafe { set_animation_camera_mode(mode, 33) };
+                assert_eq!((rd8(CAM_MODE), s(CAM_PARAM), rd8(CAM_FRAME)), (expected, 33, 0), "no shield impact: mode {mode}");
+            }
+        }
+
+        #[test]
+        fn the_shield_impact_replaces_the_shake_modes_with_the_object_shake() {
+            let Some(_guard) = setup() else { return };
+            clear_anim_state();
+            wr8(ANIM_STATE + 0xD, 4);
+            for (mode, expected) in [(6u8, 9u8), (8, 9), (7, 7), (5, 5), (9, 9), (0, 0)] {
+                unsafe { set_animation_camera_mode(mode, -4) };
+                assert_eq!((rd8(CAM_MODE), s(CAM_PARAM)), (expected, -4), "mode {mode}");
+            }
+        }
+
+        #[test]
+        fn the_shake_and_recoil_mode_shakes_then_ramps_the_scroll_back() {
+            let Some(_guard) = setup() else { return };
+            cam_start(8, 0, 0);
+            for frame in 0..17u32 {
+                cam_step();
+                assert_eq!(s(CAM_SHAKE_X), s(SHAKE_TABLE + (frame >> 1) * 4));
+                assert_eq!(rd8(CAM_FRAME), frame as u8 + 1);
+            }
+            cam_step();
+            assert_eq!(s(CAM_STEP), 0x80 - 0x800, "frame 17 dips below the base speed");
+            let mut steps = 0;
+            while rd8(CAM_MODE) == 8 && steps < 100 { cam_step(); steps += 1; }
+            assert_eq!(rd8(CAM_MODE), 1, "it ramps back up by 0x80 a frame and finishes at the base speed");
+            assert_eq!(steps, 0x800 / 0x80, "steps to ramp");
+        }
+
+        #[test]
+        fn accelerating_waits_for_the_equipment_animation_and_stops_out_of_range() {
+            let Some(_guard) = setup() else { return };
+            unsafe { reset_zoid_equipment_animation() }; // ready
+            wr8(0x0203_4057, 2); wr8(0x0203_4058, 0); // not ready (body animation running)
+            assert_eq!(unsafe { equipment_animation_ready() } & 0xFF, 0);
+            cam_start(7, 0, 0);
+            wr32(CAM_STEP, 0x100); wr32(CAM_BGSTEP, 0);
+            wr32(CAMERA_SCROLL, 0);
+            cam_step();
+            assert_eq!((s(CAM_STEP), s(CAM_BGSTEP)), (0x100, 0), "waits while not ready");
+            unsafe { reset_zoid_equipment_animation() };
+            cam_start(7, 0, 0);
+            wr32(CAM_STEP, 0xFF0); wr32(CAM_BGSTEP, 0);
+            wr32(CAMERA_SCROLL, 0);
+            cam_step();
+            assert_eq!(s(CAM_STEP), 0xFF0 + 0x20 - 0 , "below 0x1000 the step grows by 0x20");
+            assert_eq!(s(CAM_BGSTEP), -0x40);
+            wr32(CAM_STEP, 0x1000);
+            wr32(CAMERA_SCROLL, 0);
+            let before = s(CAM_STEP);
+            cam_step();
+            assert_eq!(s(CAM_STEP), before, "a step of 0x1000 or more stops growing");
+            // out of range: side 0 beyond +0x10000, side 1 beyond -0x10000
+            for (side, scroll, out) in [(0u8, 0x10000i32, false), (0, 0x10001, true), (1, -0x10000, false), (1, -0x10001, true)] {
+                cam_start(7, 0, side);
+                wr32(CAM_STEP, 0x100);
+                wr32(CAMERA_SCROLL, scroll as u32);
+                cam_step();
+                assert_eq!(rd8(CAM_MODE), if out { 0 } else { 7 }, "side {side} scroll {scroll}");
+                if out { assert_eq!(s(CAM_STEP), 0x800); }
+            }
+        }
+
+        #[test]
+        fn the_sweep_modes_follow_their_scripts() {
+            let Some(_guard) = setup() else { return };
+            // extended sweep: ramp up for 60 frames, sine for 64, then reset
+            cam_start(10, 0, 0);
+            cam_step();
+            assert_eq!((s(CAM_STEP), s(CAM_BGSTEP)), (0x80, -0x20), "first frame: step grows by 0x80 from zero, background by 0x20");
+            for _ in 1..60 { cam_step(); }
+            assert_eq!(s(CAM_STEP), 0x80 + 0x400, "ramps to base + 0x400 and holds");
+            assert_eq!(s(CAM_BGSTEP), -0x80 - 0x400, "background ramps down to -(base + 0x400)");
+            for f in 0..64i32 {
+                cam_step();
+                let v = unsafe { sin256(f * 2) } as i32;
+                assert_eq!(s(CAM_STEP), 0x80 - (v * 75 / 64 - 0x400), "sine frame {f}");
+            }
+            cam_step();
+            assert_eq!(rd8(CAM_MODE), 0);
+            assert_eq!(s(CAM_STEP), 0x80 + 0x400);
+            // quick surge
+            cam_start(11, 0, 0);
+            cam_step();
+            assert_eq!((s(CAM_STEP), rd8(CAM_FRAME)), (0x800, 1));
+            for _ in 0..7 { cam_step(); }
+            assert_eq!((s(CAM_STEP), rd8(CAM_MODE)), (0x800 - 7 * 0x100, 11));
+            cam_step();
+            assert_eq!((s(CAM_STEP), rd8(CAM_MODE)), (0x80 * 0 + 0 + 0x800 - 8 * 0x100, 11), "not at base yet");
+            // backward nudge
+            cam_start(12, 0, 0);
+            cam_step();
+            assert_eq!((s(CAM_STEP), rd8(CAM_FRAME)), (-0x200, 1));
+            let mut n = 0;
+            while rd8(CAM_MODE) == 12 && n < 100 { cam_step(); n += 1; }
+            assert_eq!(rd8(CAM_MODE), 1);
+            assert_eq!(n, (0x80 + 0x200) / 0x10);
+        }
+
+        #[test]
+        fn the_wave_and_background_stop_modes() {
+            let Some(_guard) = setup() else { return };
+            cam_start(13, 0, 0);
+            for f in 0..37i32 {
+                cam_step();
+                assert_eq!(s(CAM_STEP), 0x80 - unsafe { cos256(f * 6) } as i16 as i32, "frame {f}");
+            }
+            cam_step();
+            assert_eq!(rd8(CAM_MODE), 1);
+            cam_start(14, 0, 0);
+            wr32(CAM_STEP, 77); wr32(CAM_ZSCROLL, 0xFFF);
+            cam_step();
+            assert_eq!((s(CAM_STEP), s(CAM_BGSTEP), rd8(CAM_MODE)), (0, 0x800, 14));
+            cam_start(14, 0, 0);
+            wr32(CAM_STEP, 77); wr32(CAM_ZSCROLL, 0x1000); wr32(CAM_BGSTEP, 55);
+            cam_step();
+            assert_eq!((s(CAM_STEP), s(CAM_BGSTEP), rd8(CAM_MODE)), (0, 0, 0));
+        }
+
+        // ---- diagonal clouds and zoid equipment animation updates ----
+        unsafe extern "C" {
+            #[link_name = "func_080CD258"]
+            fn update_diagonal_cloud(sprite: u32);
+            #[link_name = "func_080D0644"]
+            fn update_zoid_equipment_animation();
+        }
+
+        #[test]
+        fn clouds_drift_up_and_sideways_at_a_speed_set_by_their_layer() {
+            let Some(_guard) = setup() else { return };
+            let sprite = fake_sprite(0);
+            for (flags, dx, dy) in [(0xC0u32, 0x10i32, 8i32), (0x80, 0x18, 12), (0x40, 0x18, 12), (0, 0x18, 12),
+                                    (0x80C0, -0x10, 8), (0x8000, -0x18, 12)] {
+                wr32(sprite, flags | 1);
+                wr16(sprite + 4, 100);
+                wr16(sprite + 6, 100);
+                unsafe { update_diagonal_cloud(sprite) };
+                assert_eq!((rd16(sprite + 4) as i16 as i32, rd16(sprite + 6) as i16 as i32), (100 + dx, 100 - dy), "flags {flags:#x}");
+                assert_eq!(rd32(sprite) & 1, 1, "still on screen");
+            }
+        }
+
+        #[test]
+        fn clouds_are_destroyed_once_they_leave_the_screen() {
+            let Some(_guard) = setup() else { return };
+            let sprite = fake_sprite(1);
+            // (flags, x, y, destroyed after the move)
+            for (flags, x, y, gone) in [
+                (0xC0u32, 0x130 - 0x10, 100i16, false), // lands exactly on the edge
+                (0xC0, 0x130 - 0x10 + 1, 100, true),
+                (0x80C0, -0x40 + 0x10, 100, false),
+                (0x80C0, -0x40 + 0x10 - 1, 100, true),
+                (0xC0, 100, -0x40 + 8, false),
+                (0xC0, 100, -0x40 + 8 - 1, true),
+                (0x80C0, 0x200, 100, false), // flipped clouds are only tested against the left edge
+                (0xC0, -0x200, 100, false), // unflipped only against the right edge
+            ] {
+                wr32(sprite, flags | 1);
+                wr16(sprite + 4, x as u16);
+                wr16(sprite + 6, y as u16);
+                unsafe { update_diagonal_cloud(sprite) };
+                assert_eq!(rd32(sprite) & 1 == 0, gone, "flags {flags:#x} x {x} y {y}");
+            }
+        }
+
+        const EQ_ZOID: u32 = 0x0203_4055;
+        const EQ_SLOT: u32 = 0x0203_4056;
+        const EQ_STATE: u32 = 0x0203_4057;
+        const EQ_READY: u32 = 0x0203_4058;
+        const EQ_INDEX: u32 = 0x0203_405A;
+        const EQ_ELAPSED: u32 = 0x0203_405C;
+        const EQ_SCRIPT: u32 = 0x0203_4060;
+        const MOUNTS: u32 = 0x0203_3F40;
+        const BODY_GROUP: u32 = 0x0203_3F3C;
+        const SELECTED_UNIT: u32 = 0x0203_3F38;
+        const TRANSFER_QUEUE: u32 = 0x0300_5DE8;
+        const MIRROR_BUFFER: u32 = 0x0200_2D20;
+
+        fn eq_start(zoid: u8, slot: u8, state: u8) {
+            wr8(EQ_ZOID, zoid);
+            wr8(EQ_SLOT, slot);
+            wr8(EQ_STATE, state);
+            wr8(EQ_READY, 0);
+            wr16(EQ_INDEX, 0);
+            wr16(EQ_ELAPSED, 0);
+            wr8(SCENE_SIDE, 0);
+            for i in 0..3 { wr32(MOUNTS + i * 4, 0); }
+            wr32(BODY_GROUP, 0);
+            for i in 0..16 { wr32(TRANSFER_QUEUE + i * 16, 0); }
+        }
+        fn eq_command(i: u32, first: i32, second: i32) {
+            wr32(EQ_SCRIPT + i * 8, first as u32);
+            wr32(EQ_SCRIPT + i * 8 + 4, second as u32);
+        }
+        /// Writes a frame (x, y, width, height, tiles...) at `offset` into the script buffer.
+        fn eq_frame(offset: u32, x: u16, y: u16, w: u16, h: u16, tiles: &[u16]) {
+            wr16(EQ_SCRIPT + offset, x);
+            wr16(EQ_SCRIPT + offset + 2, y);
+            wr16(EQ_SCRIPT + offset + 4, w);
+            wr16(EQ_SCRIPT + offset + 6, h);
+            for (i, tile) in tiles.iter().enumerate() { wr16(EQ_SCRIPT + offset + 8 + i as u32 * 2, *tile); }
+        }
+        fn eq_step() { unsafe { update_zoid_equipment_animation() } }
+        fn queued() -> Vec<(u32, u32, u32, u16, u16)> {
+            (0..16).map(|i| TRANSFER_QUEUE + i * 16).filter(|&e| rd32(e) & 1 != 0)
+                .map(|e| (rd32(e), rd32(e + 4), rd32(e + 8), rd16(e + 12), rd16(e + 14))).collect()
+        }
+
+        #[test]
+        fn an_idle_equipment_animation_does_nothing() {
+            let Some(_guard) = setup() else { return };
+            eq_start(0x40, 5, 0);
+            eq_step();
+            assert_eq!((rd8(EQ_STATE), rd8(EQ_READY), rd16(EQ_ELAPSED)), (0, 0, 0));
+            assert!(queued().is_empty());
+        }
+
+        #[test]
+        fn mount_animations_finish_when_their_object_is_done() {
+            let Some(_guard) = setup() else { return };
+            for slot in 0..3u32 {
+                eq_start(0x40, slot as u8, 1);
+                eq_step();
+                assert_eq!((rd8(EQ_STATE), rd8(EQ_READY)), (1, 0), "slot {slot}: no object yet");
+                wr32(MOUNTS + slot * 4, fake_sprite(slot));
+                wr32(fake_sprite(slot), 0xFB);
+                eq_step();
+                assert_eq!((rd8(EQ_STATE), rd8(EQ_READY)), (1, 0), "slot {slot}: finished bit (4) clear");
+                wr32(fake_sprite(slot), 0x04);
+                eq_step();
+                assert_eq!((rd8(EQ_STATE), rd8(EQ_READY)), (0, 1), "slot {slot}: done");
+            }
+            // slot 3 is neither a mount nor a script animation: it never finishes by itself
+            eq_start(0x40, 3, 1);
+            eq_step();
+            assert_eq!((rd8(EQ_STATE), rd8(EQ_READY)), (1, 0));
+        }
+
+        #[test]
+        fn body_animations_finish_when_the_body_sprites_are_done_or_gone() {
+            let Some(_guard) = setup() else { return };
+            let body = ANIM_SCRATCH + 0x1400;
+            // phase is the word after flags (4) + data (8) + 32 sprite pointers
+            let phase = body + 12 + 32 * 4;
+            eq_start(0x40, 4, 2);
+            wr32(BODY_GROUP, body);
+            for (value, done) in [(0u32, false), (7, false), (0xFE, false), (0xFF, true)] {
+                eq_start(0x40, 4, 2);
+                wr32(BODY_GROUP, body);
+                wr32(phase, value);
+                eq_step();
+                assert_eq!((rd8(EQ_STATE), rd8(EQ_READY)), if done { (0, 1) } else { (2, 0) }, "phase {value:#x}");
+            }
+            eq_start(0x40, 4, 2);
+            eq_step();
+            assert_eq!((rd8(EQ_STATE), rd8(EQ_READY)), (0, 1), "no body group: nothing to wait for");
+        }
+
+        #[test]
+        fn a_scripted_animation_shows_each_frame_for_its_duration_then_ends() {
+            let Some(_guard) = setup() else { return };
+            eq_start(0x40, 5, 1);
+            eq_command(0, 0, 0);
+            eq_command(1, 0x80, 3);
+            eq_command(2, 0xA0, 2);
+            eq_command(3, -1, 0);
+            eq_frame(0x80, 2, 3, 2, 2, &[1, 2, 3, 4]);
+            eq_frame(0xA0, 5, 6, 1, 1, &[9]);
+            eq_step();
+            assert_eq!(queued(), vec![(3, EQ_SCRIPT + 0x88, 0x0600_0000 + (3 * 32 + 2) * 2, 2, 2)], "first frame is queued on the first update");
+            assert_eq!((rd16(EQ_INDEX), rd16(EQ_ELAPSED)), (1, 1));
+            for _ in 0..2 { eq_step(); }
+            assert_eq!((rd16(EQ_INDEX), rd16(EQ_ELAPSED)), (1, 3), "held for three updates in total");
+            assert_eq!(queued().len(), 1);
+            eq_step();
+            assert_eq!((rd16(EQ_INDEX), rd16(EQ_ELAPSED)), (2, 1), "then the next frame");
+            assert_eq!(queued()[1], (3, EQ_SCRIPT + 0xA8, 0x0600_0000 + (6 * 32 + 5) * 2, 1, 1));
+            assert_eq!(rd8(EQ_STATE), 1);
+            eq_step();
+            assert_eq!(rd8(EQ_STATE), 1, "the last frame is still showing");
+            eq_step();
+            assert_eq!((rd8(EQ_STATE), rd8(EQ_READY)), (0, 1), "script end finishes the animation");
+            assert_eq!(queued().len(), 2, "nothing more drawn");
+        }
+
+        #[test]
+        fn zero_length_frames_are_skipped_and_the_loop_marker_signals_readiness() {
+            let Some(_guard) = setup() else { return };
+            eq_start(0x40, 5, 1);
+            eq_command(0, 0, 0);
+            eq_command(1, 0x80, 0);
+            eq_command(2, 0xA0, 4);
+            eq_command(3, -2, 0);
+            eq_command(4, -1, 0);
+            eq_frame(0x80, 0, 0, 1, 1, &[1]);
+            eq_frame(0xA0, 7, 1, 1, 1, &[2]);
+            eq_step();
+            let q = queued();
+            assert_eq!(q.len(), 1, "the zero-length frame is never drawn");
+            assert_eq!(q[0].1, EQ_SCRIPT + 0xA8);
+            assert_eq!(rd8(EQ_READY), 1, "the frame before the marker is the last of the loop");
+            assert_eq!(rd16(EQ_INDEX), 0, "and the script restarts from its first command");
+            assert_eq!(rd8(EQ_STATE), 1);
+        }
+
+        #[test]
+        fn frames_are_mirrored_when_the_player_is_on_the_other_side() {
+            let Some(_guard) = setup() else { return };
+            eq_start(0x40, 5, 1);
+            wr8(SCENE_SIDE, 1);
+            eq_command(0, 0, 0);
+            eq_command(1, 0x80, 3);
+            eq_command(2, -1, 0);
+            eq_frame(0x80, 4, 2, 3, 2, &[0x11, 0x12, 0x13, 0x21, 0x22, 0x23]);
+            eq_step();
+            assert_eq!(queued(), vec![(3, MIRROR_BUFFER, 0x0600_0000 + ((32 - 4 - 3) + 2 * 32) * 2, 3, 2)]);
+            let got: Vec<u16> = (0..6).map(|i| rd16(MIRROR_BUFFER + i * 2)).collect();
+            assert_eq!(got, vec![0x13 ^ 0x400, 0x12 ^ 0x400, 0x11 ^ 0x400, 0x23 ^ 0x400, 0x22 ^ 0x400, 0x21 ^ 0x400]);
+        }
+
+        #[test]
+        fn double_mounted_weapons_are_repositioned_at_their_stopping_frames() {
+            let Some(_guard) = setup() else { return };
+            let unit = ANIM_SCRATCH + 0x1300;
+            // (zoid, slot, command index of the stopping frame, mirror axis)
+            for (zoid, slot, stop, axis) in [
+                (0x4Bu32, 6u8, 2u16, 0xC0i32), (0x4E, 6, 2, 0xC0), (0x6D, 5, 2, 0xB0), (0x6E, 5, 2, 0xB0), (0x6F, 5, 2, 0xB0),
+                (0x78, 6, 2, 0xA8), (0x4B, 0xB, 4, 0xC0), (0x4E, 0xB, 4, 0xC0), (0x6D, 0xA, 4, 0xB0), (0x6F, 0xA, 4, 0xB0), (0x78, 0xB, 4, 0xA8),
+            ] {
+                for side in [0u8, 1] {
+                    eq_start(zoid as u8, slot, 1);
+                    wr8(SCENE_SIDE, side);
+                    wr8(unit, 5);
+                    for m in 0..3u32 {
+                        wr16(unit + 0x52 + m * 4, m as u16 + 1);
+                        wr32(MOUNTS + m * 4, fake_sprite(m));
+                        wr32(fake_sprite(m), 0x00C0 | 0x1);
+                        wr16(fake_sprite(m) + 4, 0xAAAA);
+                    }
+                    wr32(SELECTED_UNIT, unit);
+                    eq_command(0, 0, 0);
+                    for c in 1..7u32 { eq_command(c, 0x80 + c as i32 * 0x10, 1); eq_frame(0x80 + c * 0x10, 0, 0, 1, 1, &[1]); }
+                    eq_command(7, -1, 0);
+                    while rd16(EQ_INDEX) < stop {
+                        for m in 0..3u32 {
+                            assert_eq!(rd16(fake_sprite(m) + 4), 0xAAAA, "zoid {zoid:#x} slot {slot}: nothing moves before frame {stop}");
+                        }
+                        eq_step();
+                    }
+                    assert_eq!(rd16(EQ_INDEX), stop);
+                    for m in 0..3u32 {
+                        let flipped = slot <= 8;
+                        let side_slot = if flipped && m != 0 { m ^ 3 } else { m };
+                        let mut x = rd16(0x087E_C38C + side_slot * 4 + (zoid << 5)) as i16 as i32;
+                        if side_slot == 2 {
+                            x = (x - rd16(0x087A_C90C + (rd16(unit + 0x52 + m * 4) as u32) * 2) as i16 as i32) & 0xFFFF;
+                        }
+                        if flipped {
+                            x = ((x as i16 as i32) + 2 * (axis - (x as i16 as i32))) & 0xFFFF;
+                        }
+                        let expected_x = if side == 0 { x } else { (0x100 - (x as i16 as i32)) & 0xFFFF };
+                        assert_eq!(rd16(fake_sprite(m) + 4) as i32, expected_x, "zoid {zoid:#x} slot {slot} side {side} mount {m} x");
+                        let priority = rd8(0x087E_D68C + 5 * 3 + side_slot) as u32;
+                        assert_eq!(rd32(fake_sprite(m)), (((0x00C0 | 0x1) ^ 0x8000) & !0xC0) | (priority << 6), "zoid {zoid:#x} slot {slot} side {side} mount {m} flags");
+                    }
+                }
+            }
+        }
+
+        #[test]
+        fn mounts_are_left_alone_at_other_frames_and_for_other_zoids() {
+            let Some(_guard) = setup() else { return };
+            let unit = ANIM_SCRATCH + 0x1300;
+            for (zoid, slot, steps) in [(0x4Bu8, 6u8, 4), (0x4B, 7, 3), (0x40, 6, 3), (0x6D, 6, 3), (0x6D, 5, 3)] {
+                eq_start(zoid, slot, 1);
+                wr32(SELECTED_UNIT, unit);
+                wr32(MOUNTS, fake_sprite(0));
+                wr16(fake_sprite(0) + 4, 0xAAAA);
+                eq_command(0, 0, 0);
+                eq_command(1, 0x80, 1);
+                eq_command(2, 0xA0, 1);
+                eq_command(3, 0xC0, 1);
+                eq_command(4, 0xE0, 1);
+                eq_command(5, -1, 0);
+                for off in [0x80, 0xA0, 0xC0, 0xE0] { eq_frame(off, 0, 0, 1, 1, &[1]); }
+                let mut moved_at = vec![];
+                for n in 0..steps * 2 {
+                    eq_step();
+                    if rd16(fake_sprite(0) + 4) != 0xAAAA && moved_at.is_empty() { moved_at.push((n, rd16(EQ_INDEX))); }
+                }
+                let expected: Vec<(i32, u16)> = match (zoid, slot) {
+                    (0x4B, 6) => vec![(1, 2)],
+                    (0x6D, 5) => vec![(1, 2)],
+                    _ => vec![],
+                };
+                assert_eq!(moved_at.iter().map(|&(n, i)| (n as i32, i)).collect::<Vec<_>>(), expected, "zoid {zoid:#x} slot {slot}");
+            }
+        }
     }
 }
