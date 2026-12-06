@@ -2917,5 +2917,672 @@ mod tests {
             }
             assert!(seen[0] && seen[1], "both gap parities should have been exercised: {seen:?}");
         }
+
+        // ======================= IsBattleCombinationFormationValid =======================
+
+        const FORMATION_TABLE: u32 = 0x087A_2854; // 8 rules of 7 bytes: mode, then six model ids
+        const KNOCKED_OUT: u16 = 8;
+
+        unsafe extern "C" {
+            #[link_name = "func_080C0C54"]
+            fn is_battle_combination_formation_valid(recipe: i32, side: i32, first_slot: i32) -> i32;
+        }
+
+        fn rule_mode(recipe: u32) -> u8 { rd8(FORMATION_TABLE + recipe * 7) }
+        fn rule_models(recipe: u32) -> [u8; 6] {
+            let mut models = [0u8; 6];
+            for (i, m) in models.iter_mut().enumerate() {
+                *m = rd8(FORMATION_TABLE + recipe * 7 + 1 + i as u32);
+            }
+            models
+        }
+        fn formation(recipe: u32, side: u32, first: u32) -> i32 {
+            unsafe { is_battle_combination_formation_valid(recipe as i32, side as i32, first as i32) }
+        }
+        fn clear_units() {
+            for side in 0..2 {
+                for slot in 0..6 {
+                    reset_unit(side, slot);
+                }
+            }
+        }
+        fn place(side: u32, slot: u32, model: u8) {
+            wr8(unit_addr(side, slot), model);
+            wr16(unit_addr(side, slot) + 4, 0);
+        }
+        fn knock_out(side: u32, slot: u32) { wr16(unit_addr(side, slot) + 4, KNOCKED_OUT) }
+
+        /// A valid layout for the recipe starting at `first`: (slot, model, required) triples.
+        fn valid_layout(recipe: u32, first: u32) -> Vec<(u32, u8, bool)> {
+            let m = rule_models(recipe);
+            match rule_mode(recipe) {
+                0 => (0..3).filter(|&i| m[i] != 0).map(|i| (first + i as u32, m[i], true)).collect(),
+                1 => vec![(first, m[0], true), (first + 3, m[1], true)],
+                2 => vec![(first, m[0], true), (first + 1, m[1], true), (first + 3, m[2], true), (first + 4, m[3], true)],
+                3 => vec![(1, m[0], true), (first, m[1], true), (first - 1, m[2], false)],
+                4 => (0..6).map(|i| (first + i as u32, m[i], true)).collect(),
+                other => panic!("unexpected mode {other}"),
+            }
+        }
+        fn start_slots(recipe: u32) -> Vec<u32> {
+            match rule_mode(recipe) {
+                0 => (0..=3).collect(),
+                1 => (0..=2).collect(),
+                2 => (0..=1).collect(),
+                3 => vec![4, 5],
+                _ => vec![0],
+            }
+        }
+
+        #[test]
+        fn formation_table_has_the_modes_the_tests_cover() {
+            let Some(_guard) = setup() else { return };
+            let modes: std::collections::BTreeSet<u8> = (0..8).map(rule_mode).collect();
+            assert_eq!(modes.into_iter().collect::<Vec<_>>(), vec![0, 1, 2, 3, 4], "every formation mode appears in the ROM table");
+        }
+
+        #[test]
+        fn formation_accepts_the_recipes_own_units_from_every_start_slot() {
+            let Some(_guard) = setup() else { return };
+            for recipe in 0..8u32 {
+                for first in start_slots(recipe) {
+                    for side in [0u32, 1] {
+                        clear_units();
+                        for (slot, model, _) in valid_layout(recipe, first) {
+                            place(side, slot, model);
+                        }
+                        assert_eq!(formation(recipe, side, first), 1, "recipe {recipe} from slot {first} on side {side}");
+                        assert_eq!(formation(recipe, side ^ 1, first), 0, "recipe {recipe}: the other side has no units");
+                    }
+                }
+            }
+        }
+
+        #[test]
+        fn formation_rejects_missing_wrong_or_knocked_out_units() {
+            let Some(_guard) = setup() else { return };
+            for recipe in 0..8u32 {
+                for first in start_slots(recipe) {
+                    let layout = valid_layout(recipe, first);
+                    for &(target_slot, _, required) in &layout {
+                        if !required {
+                            continue;
+                        }
+                        let build = || {
+                            clear_units();
+                            for &(slot, model, _) in &layout {
+                                place(0, slot, model);
+                            }
+                        };
+                        build();
+                        knock_out(0, target_slot);
+                        assert_eq!(formation(recipe, 0, first), 0, "recipe {recipe} first {first}: slot {target_slot} knocked out");
+                        build();
+                        reset_unit(0, target_slot);
+                        assert_eq!(formation(recipe, 0, first), 0, "recipe {recipe} first {first}: slot {target_slot} empty");
+                        build();
+                        wr8(unit_addr(0, target_slot), 250);
+                        assert_eq!(formation(recipe, 0, first), 0, "recipe {recipe} first {first}: slot {target_slot} wrong model");
+                    }
+                }
+            }
+        }
+
+        #[test]
+        fn formation_accepts_any_arrangement_of_a_claim_recipes_models_but_not_repeats() {
+            let Some(_guard) = setup() else { return };
+            for recipe in 0..8u32 {
+                let mode = rule_mode(recipe);
+                if ![0u8, 2, 4].contains(&mode) {
+                    continue;
+                }
+                let first = start_slots(recipe)[0];
+                let layout = valid_layout(recipe, first);
+                let slots: Vec<u32> = layout.iter().map(|l| l.0).collect();
+                let mut models: Vec<u8> = layout.iter().map(|l| l.1).collect();
+                // reversed order: the units are interchangeable among the recipe's models
+                models.reverse();
+                clear_units();
+                for (&slot, &model) in slots.iter().zip(&models) {
+                    place(0, slot, model);
+                }
+                assert_eq!(formation(recipe, 0, first), 1, "recipe {recipe}: models in reverse order");
+                // using one model twice (so another is missing) is rejected
+                clear_units();
+                for (&slot, &model) in slots.iter().zip(&models) {
+                    place(0, slot, model);
+                }
+                wr8(unit_addr(0, slots[1]), models[0]);
+                assert_eq!(formation(recipe, 0, first), 0, "recipe {recipe}: a repeated model");
+            }
+        }
+
+        #[test]
+        fn formation_pair_mode_needs_each_model_in_its_own_row() {
+            let Some(_guard) = setup() else { return };
+            let recipe = (0..8).find(|&r| rule_mode(r) == 1).unwrap();
+            let m = rule_models(recipe);
+            clear_units();
+            place(0, 0, m[1]);
+            place(0, 3, m[0]);
+            assert_eq!(formation(recipe, 0, 0), 0, "front and rear models are not interchangeable");
+        }
+
+        #[test]
+        fn formation_consecutive_mode_ignores_slots_past_the_recipe_and_extra_units() {
+            let Some(_guard) = setup() else { return };
+            let recipe = (0..8).find(|&r| rule_mode(r) == 0).unwrap();
+            let layout = valid_layout(recipe, 0);
+            clear_units();
+            for &(slot, model, _) in &layout {
+                place(0, slot, model);
+            }
+            for slot in layout.len() as u32..6 {
+                place(0, slot, 250);
+            }
+            assert_eq!(formation(recipe, 0, 0), 1, "units beyond the recipe's size are ignored");
+        }
+
+        #[test]
+        fn formation_host_mode_rear_rules() {
+            let Some(_guard) = setup() else { return };
+            let recipe = (0..8).find(|&r| rule_mode(r) == 3).unwrap();
+            let m = rule_models(recipe);
+            let host = |first_model: u8, second: Option<(u32, u8)>, first_slot: u32| {
+                clear_units();
+                place(0, 1, m[0]);
+                place(0, first_slot, first_model);
+                if let Some((slot, model)) = second {
+                    place(0, slot, model);
+                }
+                formation(recipe, 0, first_slot)
+            };
+            assert_eq!(host(m[1], Some((4, m[2])), 5), 1, "models 1 and 2 together");
+            assert_eq!(host(m[1], None, 5), 0, "model 1 alone is not enough");
+            assert_eq!(host(m[2], None, 5), 0, "model 2 alone is not enough");
+            assert_eq!(host(m[3], None, 5), 1, "model 3 alone is enough");
+            assert_eq!(host(m[4], None, 5), 1, "model 4 alone is enough");
+            assert_eq!(host(m[3], Some((4, 250)), 5), 1, "an unrelated middle unit is ignored");
+            assert_eq!(host(250, Some((4, m[3])), 5), 0, "the start slot's own unit must belong to the recipe");
+            assert_eq!(host(m[3], Some((4, m[1])), 5), 1);
+            // knocked-out middle unit is skipped; a knocked-out start slot is not
+            clear_units();
+            place(0, 1, m[0]);
+            place(0, 5, m[3]);
+            place(0, 4, 250);
+            knock_out(0, 4);
+            assert_eq!(formation(recipe, 0, 5), 1);
+            knock_out(0, 5);
+            assert_eq!(formation(recipe, 0, 5), 0);
+            // the start slot must be in the rear row, and the host must be unit 1
+            clear_units();
+            place(0, 1, m[0]);
+            place(0, 2, m[3]);
+            assert_eq!(formation(recipe, 0, 2), 0, "slot 2 is in the front row");
+            clear_units();
+            place(0, 1, 250);
+            place(0, 5, m[3]);
+            assert_eq!(formation(recipe, 0, 5), 0, "wrong host model");
+            clear_units();
+            place(0, 5, m[3]);
+            assert_eq!(formation(recipe, 0, 5), 0, "no host");
+            // a start slot of 3 only looks at slot 3 itself
+            assert_eq!(host(m[3], None, 3), 1);
+            assert_eq!(host(m[1], Some((3, m[2])), 4), 1, "slots from the start slot down to 3 are all considered");
+            assert_eq!(host(m[1], Some((5, m[2])), 4), 0, "a unit past the start slot is not considered");
+        }
+
+        #[test]
+        fn formation_unknown_mode_returns_the_recipe_id() {
+            let Some(_guard) = setup() else { return };
+            let recipe = 3u32;
+            let saved = rd8(FORMATION_TABLE + recipe * 7);
+            wr8(FORMATION_TABLE + recipe * 7, 9);
+            clear_units();
+            let got = formation(recipe, 0, 0);
+            wr8(FORMATION_TABLE + recipe * 7, saved);
+            assert_eq!(got, recipe as i32);
+        }
+
+        /// Overwrites one formation rule for a test and restores it on drop.
+        struct RuleGuard { recipe: u32, saved: [u8; 7] }
+        impl RuleGuard {
+            fn patch(recipe: u32, mode: u8, models: [u8; 6]) -> Self {
+                let mut saved = [0u8; 7];
+                for (i, b) in saved.iter_mut().enumerate() {
+                    *b = rd8(FORMATION_TABLE + recipe * 7 + i as u32);
+                }
+                wr8(FORMATION_TABLE + recipe * 7, mode);
+                for (i, m) in models.iter().enumerate() {
+                    wr8(FORMATION_TABLE + recipe * 7 + 1 + i as u32, *m);
+                }
+                RuleGuard { recipe, saved }
+            }
+        }
+        impl Drop for RuleGuard {
+            fn drop(&mut self) {
+                for (i, b) in self.saved.iter().enumerate() {
+                    wr8(FORMATION_TABLE + self.recipe * 7 + i as u32, *b);
+                }
+            }
+        }
+
+        #[test]
+        fn formation_consecutive_mode_checks_up_to_three_units_and_stops_at_an_empty_model() {
+            let Some(_guard) = setup() else { return };
+            let _rule = RuleGuard::patch(0, 0, [10, 11, 12, 0, 0, 0]);
+            clear_units();
+            place(0, 0, 10);
+            place(0, 1, 11);
+            assert_eq!(formation(0, 0, 0), 0, "a three-model recipe needs its third unit");
+            place(0, 2, 12);
+            assert_eq!(formation(0, 0, 0), 1);
+            // an empty entry ends the model scan: a unit whose model sits behind it is not recognised
+            let _gap = RuleGuard::patch(0, 0, [10, 11, 12, 0, 13, 0]);
+            clear_units();
+            place(0, 0, 10);
+            place(0, 1, 11);
+            place(0, 2, 13);
+            assert_eq!(formation(0, 0, 0), 0, "model 13 sits behind an empty entry");
+        }
+
+        #[test]
+        fn formation_host_mode_needs_an_active_start_slot_unit_even_if_others_qualify() {
+            let Some(_guard) = setup() else { return };
+            let recipe = (0..8).find(|&r| rule_mode(r) == 3).unwrap();
+            let m = rule_models(recipe);
+            clear_units();
+            place(0, 1, m[0]);
+            place(0, 4, m[3]);
+            assert_eq!(formation(recipe, 0, 5), 0, "slot 5 is empty even though slot 4 qualifies");
+            assert_eq!(formation(recipe, 0, 4), 1, "but starting at slot 4 it works");
+        }
+
+        // ================== Deck command requirements (SelectPlayerBattleDeckCommand) ==================
+
+        const FAIL_NONE: u32 = 0;
+        const FAIL_PROTAGONIST: u32 = 1;
+        const FAIL_DESTROYED_UNIT: u32 = 2;
+        const FAIL_REAR_UNIT: u32 = 3;
+        const FAIL_STRATEGY_1_PERIOD: u32 = 4;
+        const FAIL_STRATEGY_1: u32 = 5;
+        const FAIL_STRATEGY_2: u32 = 6;
+        const FAIL_STRATEGY_3: u32 = 7;
+        const FAIL_ARENA: u32 = 8;
+        const FAIL_VAN: u32 = 9;
+        const FAIL_FIONA: u32 = 10;
+        const FAIL_JUNO: u32 = 11;
+        const FAIL_RULE: u32 = 12;
+        const FAIL_FORMATION: u32 = 13;
+        const FAIL_FORMATION_PERIOD: u32 = 14;
+        const FAIL_RANGED: u32 = 15;
+        const FAIL_GRAVITY_GUN: u32 = 16;
+        const FAIL_WHALE_KING: u32 = 17;
+        const BATTLE_SETUP: u32 = 0x0203_055C;
+        const WHALE_KING_LOCK: u32 = 0x0203_0664;
+        const GRAVITY_GUN_ITEM: u16 = 86;
+        const NO_ORGANOID_RULE_BIT: u32 = 1 << 22;
+
+        unsafe extern "C" {
+            #[link_name = "GetDeckCommandRequirementFailure"]
+            fn deck_command_requirement_failure(command: u8, stats: usize) -> u32;
+        }
+
+        fn failure(command: u8) -> u32 { unsafe { deck_command_requirement_failure(command, STAT_BUFFER as usize) } }
+
+        /// Six active player units (zoid id 1, no pilot), a calm environment and no special rules.
+        fn deck_arena() {
+            arena();
+            for slot in 0..6 {
+                unit_u8(0, slot, 0x70, 0);
+            }
+            wr32(BATTLE_RULE_WORD, 0);
+            for i in 0..8 {
+                wr8(BATTLE_SETUP + 1 + i, 0);
+            }
+            wr8(WHALE_KING_LOCK, 0);
+        }
+        fn set_pilot(side: u32, slot: u32, pilot_id: u8) { unit_u8(side, slot, 0x70, pilot_id) }
+        fn give_ability(side: u32, slot: u32, kind: u8) {
+            wr8(unit_addr(side, slot) + 0x70 + 8, kind);
+            wr16(unit_addr(side, slot) + 0x70 + 0x12, 1);
+        }
+
+        #[test]
+        fn deck_commands_without_requirements_are_always_usable() {
+            let Some(_guard) = setup() else { return };
+            deck_arena();
+            clear_units();
+            for command in [1u8, 2, 3, 6, 7, 9, 13, 20, 32, 35, 36, 49, 52, 200] {
+                assert_eq!(failure(command), FAIL_NONE, "command {command}");
+            }
+        }
+
+        #[test]
+        fn deck_commands_needing_the_protagonist() {
+            let Some(_guard) = setup() else { return };
+            for command in [4u8, 33] {
+                deck_arena();
+                assert_eq!(failure(command), FAIL_PROTAGONIST, "command {command}: nobody has the protagonist's pilot id");
+                set_pilot(0, 2, 1);
+                assert_eq!(failure(command), FAIL_NONE);
+                knock_out(0, 2);
+                assert_eq!(failure(command), FAIL_PROTAGONIST, "a knocked-out protagonist does not count");
+                knock_out_clear(0, 2);
+                set_pilot(0, 2, 0);
+                set_pilot(1, 2, 1);
+                assert_eq!(failure(command), FAIL_PROTAGONIST, "the opponent's pilot does not count");
+                set_pilot(0, 5, 1);
+                assert_eq!(failure(command), FAIL_NONE, "any slot works");
+            }
+        }
+        fn knock_out_clear(side: u32, slot: u32) { wr16(unit_addr(side, slot) + 4, 0) }
+
+        #[test]
+        fn deck_command_the_brave_needs_the_protagonist_and_a_destroyed_unit() {
+            let Some(_guard) = setup() else { return };
+            deck_arena();
+            assert_eq!(failure(5), FAIL_PROTAGONIST);
+            set_pilot(0, 0, 1);
+            assert_eq!(failure(5), FAIL_DESTROYED_UNIT);
+            // an unoccupied slot is not a destroyed unit; a knocked-out one is
+            reset_unit(0, 4);
+            wr16(unit_addr(0, 4) + 4, 8);
+            assert_eq!(failure(5), FAIL_DESTROYED_UNIT, "empty slot with the flag set");
+            wr8(unit_addr(0, 4), 1);
+            assert_eq!(failure(5), FAIL_NONE, "a destroyed unit can be revived");
+            // the protagonist must still be active
+            knock_out(0, 0);
+            assert_eq!(failure(5), FAIL_PROTAGONIST);
+        }
+
+        #[test]
+        fn deck_command_logistics_support_needs_a_rear_unit() {
+            let Some(_guard) = setup() else { return };
+            deck_arena();
+            assert_eq!(failure(8), FAIL_NONE);
+            for slot in 3..6 {
+                knock_out(0, slot);
+            }
+            assert_eq!(failure(8), FAIL_REAR_UNIT, "front row alone is not enough");
+            knock_out_clear(0, 5);
+            assert_eq!(failure(8), FAIL_NONE, "any single rear unit will do");
+        }
+
+        #[test]
+        fn deck_strategy_commands_need_a_pilot_with_the_matching_ability() {
+            let Some(_guard) = setup() else { return };
+            // (commands, ability kind, failure code)
+            let groups: [(&[u8], u8, u32); 3] = [
+                (&[24, 25, 26], 17, FAIL_STRATEGY_1_PERIOD),
+                (&[29, 30, 31], 18, FAIL_STRATEGY_2),
+                (&[27, 28], 19, FAIL_STRATEGY_3),
+            ];
+            for (commands, ability, fail) in groups {
+                for &command in commands {
+                    deck_arena();
+                    assert_eq!(failure(command), fail, "command {command}: no strategist");
+                    give_ability(0, 3, ability);
+                    assert_eq!(failure(command), FAIL_NONE, "command {command}");
+                    knock_out(0, 3);
+                    assert_eq!(failure(command), fail, "a knocked-out strategist does not count");
+                    knock_out_clear(0, 3);
+                    // other strategy kinds and the opponent's strategist do not help
+                    wr8(unit_addr(0, 3) + 0x70 + 8, ability ^ 1);
+                    assert_eq!(failure(command), fail, "command {command}: wrong strategy kind");
+                    wr8(unit_addr(0, 3) + 0x70 + 8, 0);
+                    give_ability(1, 3, ability);
+                    assert_eq!(failure(command), fail, "the opponent's strategist does not count");
+                }
+            }
+        }
+
+        #[test]
+        fn deck_strategy_one_commands_are_refused_during_arena_fights() {
+            let Some(_guard) = setup() else { return };
+            deck_arena();
+            give_ability(0, 0, 17);
+            for command in [24u8, 25, 26] {
+                for kind in 0..=12u8 {
+                    wr8(BATTLE_SETUP + 5, kind);
+                    let expected = if (7..=9).contains(&kind) { FAIL_ARENA } else { FAIL_NONE };
+                    assert_eq!(failure(command), expected, "command {command}, arena kind {kind}");
+                }
+            }
+            // the other strategy tiers do not care about arenas
+            deck_arena();
+            give_ability(0, 0, 18);
+            give_ability(0, 1, 19);
+            wr8(BATTLE_SETUP + 5, 8);
+            for command in [27u8, 28, 29, 30, 31] {
+                assert_eq!(failure(command), FAIL_NONE, "command {command}");
+            }
+        }
+
+        #[test]
+        fn deck_command_airraid_needs_a_strategist_and_a_reachable_whale_king() {
+            let Some(_guard) = setup() else { return };
+            deck_arena();
+            assert_eq!(failure(44), FAIL_STRATEGY_1);
+            give_ability(0, 1, 17);
+            assert_eq!(failure(44), FAIL_NONE);
+            wr8(BATTLE_SETUP + 5, 7);
+            assert_eq!(failure(44), FAIL_ARENA);
+            wr8(BATTLE_SETUP + 5, 0);
+            wr8(BATTLE_SETUP + 1, 13);
+            assert_eq!(failure(44), FAIL_NONE, "environments up to 13 are fine");
+            wr8(BATTLE_SETUP + 1, 14);
+            assert_eq!(failure(44), FAIL_WHALE_KING);
+            wr8(BATTLE_SETUP + 1, 0);
+            wr8(WHALE_KING_LOCK, 1);
+            assert_eq!(failure(44), FAIL_WHALE_KING, "the Whale King is busy");
+        }
+
+        #[test]
+        fn deck_command_fionas_prayer() {
+            let Some(_guard) = setup() else { return };
+            deck_arena();
+            assert_eq!(failure(37), FAIL_VAN);
+            for van in [14u8, 22] {
+                deck_arena();
+                set_pilot(0, 2, van);
+                assert_eq!(failure(37), FAIL_NONE, "van pilot {van}");
+                knock_out(0, 2);
+                assert_eq!(failure(37), FAIL_VAN, "a knocked-out Van does not count");
+            }
+            deck_arena();
+            set_pilot(0, 2, 14);
+            for fiona in [15u8, 23] {
+                set_pilot(0, 4, fiona);
+                assert_eq!(failure(37), FAIL_FIONA, "Fiona pilot {fiona} already present");
+            }
+            knock_out(0, 4);
+            assert_eq!(failure(37), FAIL_NONE, "a knocked-out Fiona does not block it");
+            set_pilot(0, 4, 0);
+            knock_out_clear(0, 4);
+            wr32(BATTLE_RULE_WORD, NO_ORGANOID_RULE_BIT);
+            assert_eq!(failure(37), FAIL_RULE);
+            wr32(BATTLE_RULE_WORD, 0);
+            assert_eq!(failure(37), FAIL_NONE);
+        }
+
+        #[test]
+        fn deck_command_junos_prayer() {
+            let Some(_guard) = setup() else { return };
+            deck_arena();
+            assert_eq!(failure(38), FAIL_PROTAGONIST);
+            set_pilot(0, 0, 1);
+            assert_eq!(failure(38), FAIL_NONE);
+            for juno in [2u8, 96, 97] {
+                set_pilot(0, 3, juno);
+                assert_eq!(failure(38), FAIL_JUNO, "Juno pilot {juno} already present");
+            }
+            knock_out(0, 3);
+            assert_eq!(failure(38), FAIL_NONE);
+            set_pilot(0, 3, 0);
+            knock_out_clear(0, 3);
+            wr32(BATTLE_RULE_WORD, NO_ORGANOID_RULE_BIT);
+            assert_eq!(failure(38), FAIL_RULE);
+        }
+
+        /// (command, recipe, start slots the command accepts)
+        const GATTAI_COMMANDS: [(u8, u32, &[u32]); 8] = [
+            (39, 0, &[0, 1, 3, 4]),
+            (40, 1, &[0, 1]),
+            (41, 2, &[0, 1]),
+            (42, 3, &[0]),
+            (43, 6, &[3, 4, 5]),
+            (45, 4, &[0, 1, 2]),
+            (50, 5, &[0, 1, 2]),
+            (51, 7, &[0, 1, 3, 4]),
+        ];
+
+        #[test]
+        fn deck_gattai_commands_accept_exactly_their_listed_start_slots() {
+            let Some(_guard) = setup() else { return };
+            for (command, recipe, accepted) in GATTAI_COMMANDS {
+                deck_arena();
+                clear_units();
+                assert_eq!(failure(command), FAIL_FORMATION, "command {command}: no units at all");
+                for first in 0..6u32 {
+                    let layout = match rule_mode(recipe) {
+                        0 if first <= 4 => valid_layout(recipe, first),
+                        1 if first <= 2 => valid_layout(recipe, first),
+                        2 if first <= 1 => valid_layout(recipe, first),
+                        3 if first >= 3 => {
+                            // host mode also works from slot 3 with a single qualifying rear unit
+                            let m = rule_models(recipe);
+                            vec![(1, m[0], true), (first, m[3], true)]
+                        }
+                        4 if first == 0 => valid_layout(recipe, first),
+                        _ => continue,
+                    };
+                    clear_units();
+                    for (slot, model, _) in layout {
+                        place(0, slot, model);
+                    }
+                    let expected = if accepted.contains(&first) { FAIL_NONE } else { FAIL_FORMATION };
+                    assert_eq!(failure(command), expected, "command {command} (recipe {recipe}), formation starting at slot {first}");
+                }
+            }
+        }
+
+        #[test]
+        fn deck_gattai_commands_check_the_players_side_only() {
+            let Some(_guard) = setup() else { return };
+            deck_arena();
+            clear_units();
+            for (slot, model, _) in valid_layout(7, 0) {
+                place(1, slot, model);
+            }
+            assert_eq!(failure(51), FAIL_FORMATION, "an opponent's formation does not count");
+        }
+
+        #[test]
+        fn deck_arrow_phalanx_needs_units_in_slots_one_three_and_five() {
+            let Some(_guard) = setup() else { return };
+            deck_arena();
+            assert_eq!(failure(46), FAIL_NONE);
+            for slot in [1u32, 3, 5] {
+                knock_out(0, slot);
+                assert_eq!(failure(46), FAIL_FORMATION_PERIOD, "slot {slot} knocked out");
+                knock_out_clear(0, slot);
+            }
+            for slot in [0u32, 2, 4] {
+                knock_out(0, slot);
+                assert_eq!(failure(46), FAIL_NONE, "slot {slot} is not part of the line");
+                knock_out_clear(0, slot);
+            }
+        }
+
+        #[test]
+        fn deck_th_phalanx_needs_a_ranged_weapon_on_units_zero_two_and_four() {
+            let Some(_guard) = setup() else { return };
+            let ranged = find_weapon(false);
+            let melee = find_weapon(true);
+            let command_item = (1..600u32).find(|&i| catalog_flags(i) & 2 == 0 && catalog_flags(i) & 1 != 0).expect("command item");
+            let equip = |slot: u32, eq: u32, item: u32| set_equipment(0, slot, eq, item);
+            let fresh = || {
+                deck_arena();
+                for slot in 0..6 {
+                    for eq in 0..8 {
+                        equip(slot, eq, 0);
+                    }
+                }
+                for slot in [0u32, 2, 4] {
+                    equip(slot, 5, ranged);
+                }
+            };
+            fresh();
+            assert_eq!(failure(47), FAIL_NONE, "a ranged weapon in any slot, on each line unit");
+            for slot in [0u32, 2, 4] {
+                fresh();
+                equip(slot, 5, melee);
+                assert_eq!(failure(47), FAIL_RANGED, "unit {slot} has only a melee weapon");
+                equip(slot, 5, command_item);
+                assert_eq!(failure(47), FAIL_RANGED, "unit {slot} has only a command item");
+                equip(slot, 5, 0);
+                assert_eq!(failure(47), FAIL_RANGED, "unit {slot} has nothing");
+                equip(slot, 7, ranged);
+                assert_eq!(failure(47), FAIL_NONE, "unit {slot}: the last equipment slot counts");
+                fresh();
+                equip(slot, 0, melee);
+                assert_eq!(failure(47), FAIL_NONE, "unit {slot}: a melee weapon next to a ranged one is fine");
+                fresh();
+                knock_out(0, slot);
+                assert_eq!(failure(47), FAIL_FORMATION, "unit {slot} knocked out");
+            }
+            fresh();
+            for slot in [1u32, 3, 5] {
+                knock_out(0, slot);
+            }
+            assert_eq!(failure(47), FAIL_NONE, "units 1, 3 and 5 are not part of the line");
+        }
+
+        #[test]
+        fn deck_cannon_phalanx_needs_the_cannon_zoid_a_small_unit_and_a_gravity_gun() {
+            let Some(_guard) = setup() else { return };
+            let fresh = || {
+                deck_arena();
+                wr8(unit_addr(0, 1), 48);
+                unit_u8(0, 4, 0x38, 2);
+                for eq in 0..8 {
+                    set_equipment(0, 1, eq, 0);
+                }
+                set_equipment(0, 1, 2, GRAVITY_GUN_ITEM as u32);
+            };
+            fresh();
+            assert_eq!(failure(48), FAIL_NONE);
+            wr8(unit_addr(0, 1), 140);
+            assert_eq!(failure(48), FAIL_NONE, "the other cannon model");
+            wr8(unit_addr(0, 1), 49);
+            assert_eq!(failure(48), FAIL_FORMATION, "wrong zoid");
+            fresh();
+            knock_out(0, 1);
+            assert_eq!(failure(48), FAIL_FORMATION, "cannon unit knocked out");
+            fresh();
+            knock_out(0, 4);
+            assert_eq!(failure(48), FAIL_FORMATION, "unit 4 knocked out");
+            fresh();
+            unit_u8(0, 4, 0x38, 3);
+            assert_eq!(failure(48), FAIL_FORMATION, "unit 4 too large");
+            unit_u8(0, 4, 0x38, 0);
+            assert_eq!(failure(48), FAIL_NONE);
+            for eq in 0..3 {
+                fresh();
+                set_equipment(0, 1, 2, 0);
+                set_equipment(0, 1, eq, GRAVITY_GUN_ITEM as u32);
+                assert_eq!(failure(48), FAIL_NONE, "gravity gun in equipment slot {eq}");
+            }
+            fresh();
+            set_equipment(0, 1, 2, 0);
+            set_equipment(0, 1, 3, GRAVITY_GUN_ITEM as u32);
+            assert_eq!(failure(48), FAIL_GRAVITY_GUN, "only the first three slots are checked");
+            set_equipment(0, 1, 3, 0);
+            assert_eq!(failure(48), FAIL_GRAVITY_GUN);
+            // a gravity gun on another unit does not help
+            set_equipment(0, 4, 0, GRAVITY_GUN_ITEM as u32);
+            assert_eq!(failure(48), FAIL_GRAVITY_GUN);
+        }
     }
 }

@@ -18,9 +18,9 @@ Read `DESHIMMING_GUIDE.md` for the full breakdown of which shims stay permanentl
 - **Keep permanently (do NOT de-shim):** `native_bridge.c`, `bios_shims.c`, `task_scheduler.c`, `audio_stubs.c`, `sram_and_menus.c`, and the hardware/64-bit ABI bridges in `native_overrides.c`.
 
 ### Next `RunBattle` Dependency Targets
-Verified by listing every `asm("func_08...")` that `game/modes/run_battle.c` references and checking which are defined in the current build: **84 referenced, 69 defined, 15 missing** (`BuildBattleActionChoices`, `BuildBattleEquipmentStats`, `IsBattleCombinedAttackLeader`, `IsBattleTargetInRange`, `GetBattleRowDistance` are now compiled and tested). All 16 must exist before the real `RunBattle` (4926 lines, ~950 asm/register hits) can be compiled in. Sizes are decomp lines (`src/` relative):
+Verified by listing every `asm("func_08...")` that `game/modes/run_battle.c` references and checking which are defined in the current build: **84 referenced, 69 defined, 15 missing** (`BuildBattleActionChoices`, `BuildBattleEquipmentStats`, `IsBattleCombinedAttackLeader`, `IsBattleTargetInRange`, `GetBattleRowDistance`, `SelectPlayerBattleDeckCommand`, `IsBattleCombinationFormationValid` are now compiled and tested; the menu loop itself is untested, only its requirement checks via `GetDeckCommandRequirementFailure`). All 16 must exist before the real `RunBattle` (4926 lines, ~950 asm/register hits) can be compiled in. Sizes are decomp lines (`src/` relative):
 - **Link cable (small, not game logic; fine to keep as permanent no-op stubs in `native_overrides.c`):** `StopLinkConnection` (13), `BeginLinkSend` (16), `PollLinkSend` (119), `BeginLinkReceive` (17), `PollLinkReceive` (108).
-- **Medium:** `AnimateBattleCombinationDeparture` (165) and `AnimateBattleCombinationArrival` (338) in `battle/combinations/`; `ApplyBattleAuxiliaryPilotEffects` (502); `RollBattleActionOutcomes` (562); `SelectPlayerBattleDeckCommand` (769); `PrepareBattleDeckCommandData` (892); `PresentQueuedBattleEffectResults` (914, `func_080C5DB4`).
+- **Medium:** `AnimateBattleCombinationDeparture` (165) and `AnimateBattleCombinationArrival` (338) in `battle/combinations/`; `ApplyBattleAuxiliaryPilotEffects` (502); `RollBattleActionOutcomes` (562); `PrepareBattleDeckCommandData` (892); `PresentQueuedBattleEffectResults` (914, `func_080C5DB4`).
 - **Large:** `ShowBattleUnitStatusViewer` (1073), `ProcessBattleOutcomeAndRewards` (2459), `ExecuteBattleDeckCommand` (5825).
 - Dependencies are transitive: each target above may pull in more uncompiled callees, so re-run the check after each port.
 
@@ -46,7 +46,7 @@ Run after every batch:
 cargo test
 ```
 - `.cargo/config.toml` sets `ZOIDS_STRICT_CALLBACKS = "1"` by default.
-- `build.rs` must pass `run_static_porting_checks()` with zero warnings, and all 92 tests (`ppu::tests::*`, `ffi::tests::*`, and `ffi::tests::battle_c::*`) must pass.
+- `build.rs` must pass `run_static_porting_checks()` with zero warnings, and all 116 tests (`ppu::tests::*`, `ffi::tests::*`, and `ffi::tests::battle_c::*`) must pass.
 - `ffi::tests::battle_c::*` (in `src/ffi.rs`) call the ported battle C directly through FFI by `func_08...` alias and poke/read GBA memory at its real fixed addresses (RAM, ROM, sprites). When you port a function, add tests there; a good check is to mutate the C and confirm a test fails (beware equivalent mutants). They `return` early if no ROM is loaded, so a missing `ZoidsLegacy.gba` makes them pass vacuously.
 - Known open question: `AddBattleEffect`'s slot scan can reach index 32 (one past `effects[]`) because it wraps only when `slot > 0x1F`; the C matches the m2c output but is untested for a full table.
 
