@@ -1343,3 +1343,19 @@ void RunGameStateMachine(void) {
         }
     }
 }
+
+/*
+ * Link cable (permanent): the host has no serial port, so a link session never
+ * starts. Sends and receives report "not complete" -> never a finished transfer.
+ */
+void StopLinkConnection(void) asm("func_0809AEA0");
+void BeginLinkSend(void *data, int size, int unused) asm("func_0809AEC0");
+unsigned char PollLinkSend(void) asm("func_0809AEF4");
+void BeginLinkReceive(int a, int b, int c) asm("func_0809B00C");
+unsigned char PollLinkReceive(void) asm("func_0809B040");
+
+void StopLinkConnection(void) {}
+void BeginLinkSend(void *data, int size, int unused) { (void)data; (void)size; (void)unused; }
+unsigned char PollLinkSend(void) { return 0; }
+void BeginLinkReceive(int a, int b, int c) { (void)a; (void)b; (void)c; }
+unsigned char PollLinkReceive(void) { return 0; }
