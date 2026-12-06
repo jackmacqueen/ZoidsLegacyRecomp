@@ -2,3 +2,5 @@
 
 *.gba
 *.sav
+/compile_commands.json
+/.cache/

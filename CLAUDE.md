@@ -44,3 +44,8 @@ cargo test
 - `.cargo/config.toml` sets `ZOIDS_STRICT_CALLBACKS = "1"` by default.
 - `build.rs` must pass `run_static_porting_checks()` with zero warnings, and all 10 tests (`ppu::tests::*` and `ffi::tests::*`) must pass.
 
+
+## Editor / LSP setup
+- C (clangd): run `python3 tools/gen_compile_commands.py` to (re)generate `compile_commands.json` (gitignored; it has absolute paths). It reads `DECOMP_M1_SOURCES` from `build.rs`, so rerun it after adding files. It points at the raw `vendor/` sources with the same `-std=gnu89`/include flags as `build.rs`, plus `-include stdint.h`. It does not apply `build.rs`'s header patches (pointer fields rewritten to `u32`) or source rewrites, so a few diagnostics can differ from the real build; `cargo test` is still the final check.
+- Rust (rust-analyzer): works with no extra config; the first run executes `build.rs`.
+- Prefer `findReferences`/`hover` over grep when checking callers and signatures; use `clang -fsyntax-only` with the flags from the script for a quick per-file check.
