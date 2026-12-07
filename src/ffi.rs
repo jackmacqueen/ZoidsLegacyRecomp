@@ -9148,6 +9148,10 @@ mod tests {
             fn sort_active_sprites();
             #[link_name = "func_08092E84"]
             fn play_song_for_rom(song: u32);
+            #[link_name = "func_080ECD24"]
+            fn bios_arctan2(x: i16, y: i16) -> i16;
+            #[link_name = "func_080ECD3C"]
+            fn bios_sqrt(value: u32) -> u32;
             #[link_name = "func_080ECD5C"]
             fn call_function_r0(fn_addr: usize) -> i32;
             fn native_test_reset_song_log();
@@ -9162,6 +9166,9 @@ mod tests {
                     0x0809_2E84 => unsafe { play_song_for_rom(args[0]) },
                     0x0809_46A0 => unsafe { update_sprites_and_build_oam() },
                     0x0809_4578 => unsafe { sort_active_sprites() },
+                    // BIOS maths is a software interrupt: both sides use the host's.
+                    0x080E_CD24 => return Some(unsafe { bios_arctan2(args[0] as i16, args[1] as i16) } as u32),
+                    0x080E_CD3C => return Some(unsafe { bios_sqrt(args[0]) }),
                     _ => return None,
                 }
                 Some(0)
@@ -9324,7 +9331,7 @@ mod tests {
             }
             restore_memory(&vec![0u8; capture_memory().len()]);
             assert!(failures.is_empty(), "{} differ:\n{}", failures.len(), failures.join("\n"));
-            assert_eq!(compared.len(), 85, "functions compared");
+            assert_eq!(compared.len(), 97, "functions compared");
             assert!(frames > 2000, "only {frames} frames compared");
         }
 
