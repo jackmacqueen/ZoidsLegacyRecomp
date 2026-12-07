@@ -8447,7 +8447,7 @@ mod tests {
             let mut scene = staged_selection(items[0]);
             set_equipment(0, 0, 1, items[1]);
             let cost = |slot: u8| {
-                unsafe { build_equipment_stats_for_total(0, 0, slot as u32, 0, STAT_BUFFER) };
+                unsafe { build_battle_equipment_stats(0, 0, slot as i32, 0, STAT_BUFFER as usize) };
                 rd16(STAT_BUFFER + 0x10) as i16
             };
             let (first, second) = (cost(0), cost(1));
@@ -8460,10 +8460,6 @@ mod tests {
                 unsafe { total_ep_cost(&mut scene) };
                 assert_eq!((scene.queued_ep, scene.phase), (total, 0x1000), "count {count}");
             }
-        }
-        unsafe extern "C" {
-            #[link_name = "func_080E8C90"]
-            fn build_equipment_stats_for_total(side: u32, slot: u32, equipment: u32, action: u32, out: u32) -> u16;
         }
     }
 }
