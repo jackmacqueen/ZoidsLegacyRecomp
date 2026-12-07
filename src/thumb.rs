@@ -13,6 +13,16 @@ pub const STACK_BOTTOM: u32 = 0x0300_7000;
 /// `bx rN` veneers, four bytes apart for r0 up to r7.
 const CALL_VIA_FIRST: u32 = 0x080E_CD5C;
 const CALL_VIA_LAST: u32 = CALL_VIA_FIRST + 7 * 4;
+/// Game code cannot read the BIOS: such reads (usually through a null pointer)
+/// return the last instruction the BIOS fetched, here the one after an interrupt.
+const BIOS_END: u32 = 0x4000;
+const BIOS_OPEN_BUS: u32 = 0xE55E_C002;
+
+fn open_bus(address: u32, size: u32) -> u32 {
+    let value = BIOS_OPEN_BUS >> ((address & 3 & !(size - 1)) * 8);
+    if size == 4 { value } else { value & ((1 << (size * 8)) - 1) }
+}
+
 const STEP_LIMIT: u32 = 20_000_000;
 
 /// What the host provides in place of interpreted code.
@@ -40,14 +50,23 @@ fn check(address: u32, size: u32) {
 }
 
 fn read8(a: u32) -> u32 {
+    if a < BIOS_END {
+        return open_bus(a, 1);
+    }
     check(a, 1);
     unsafe { std::ptr::read_volatile(a as usize as *const u8) as u32 }
 }
 fn read16(a: u32) -> u32 {
+    if a < BIOS_END {
+        return open_bus(a, 2);
+    }
     check(a, 2);
     unsafe { std::ptr::read_volatile(a as usize as *const u16) as u32 }
 }
 fn read32(a: u32) -> u32 {
+    if a < BIOS_END {
+        return open_bus(a, 4);
+    }
     check(a, 4);
     unsafe { std::ptr::read_volatile(a as usize as *const u32) }
 }

@@ -9357,7 +9357,7 @@ mod tests {
             }
             restore_memory(&vec![0u8; capture_memory().len()]);
             assert!(failures.is_empty(), "{} differ:\n{}", failures.len(), failures.join("\n"));
-            assert_eq!(compared.len(), 153, "functions compared");
+            assert_eq!(compared.len(), 155, "functions compared");
             assert!(frames > 2000, "only {frames} frames compared");
         }
 
@@ -9403,6 +9403,8 @@ mod tests {
                 fn transform_vector(matrix: u32, input: u32, out: u32);
                 #[link_name = "func_080DD298"]
                 fn thin_beam(group: u32);
+                #[link_name = "func_080DD7DC"]
+                fn burst_impact(group: u32);
                 #[link_name = "func_080D2754"]
                 fn sprite_at(sprite: u32, x: i32, y: i32) -> u32;
                 #[link_name = "func_080D2660"]
@@ -9654,6 +9656,18 @@ mod tests {
                         assert_eq!(difference, None, "spark: side {side} saved {saved_x:#x},{saved_y:#x} tick {tick}");
                     }
                 }
+            }
+            // the burst impact waits for its first eleven slots before the bursts start
+            for slot in 1..13u32 {
+                let group = stage_effect_group(110, 0, 0);
+                let fragment = unsafe { angled_sprite(group, 1, 0, 100, 80, 0, 0, 0, 0) };
+                wr32(group + 0x0C + slot * 4, fragment);
+                wr32(group + 0x8C, 3);
+                let start = capture_memory();
+                let mut images = [start.clone(), start];
+                let difference = lockstep(&mut images, slot, &|| unsafe { burst_impact(group) },
+                                          &|| { run_rom(0x080D_D7DC, &[group]); });
+                assert_eq!(difference, None, "burst impact waiting on slot {slot}");
             }
             for slot in [0u32, 3, 7, 0x103] {
                 stage_effect_group(1, 0, 0);
