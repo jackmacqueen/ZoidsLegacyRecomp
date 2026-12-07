@@ -7505,5 +7505,222 @@ mod tests {
                 assert_eq!((effect_of_kind(9), rd16(unit_addr(1, 3) + 0x52)), (None, 100), "weapon-only after-effects are skipped");
             }
         }
+
+        // ---- animation starters and the queued equipment windows ----
+
+        unsafe extern "C" {
+            #[link_name = "func_080D0AF0"]
+            fn reset_battle_animation(scroll_x: i32);
+            #[link_name = "func_080D0CA0"]
+            fn start_equipment_use_animation(side: u8, zoid: u8, item: u16, slot: u8, variant: u8);
+            #[link_name = "func_080D0D50"]
+            fn start_impact_animation(side: u8, zoid: u8, item: u16, variant: u8);
+            #[link_name = "func_080D0DF0"]
+            fn start_no_impact_animation(side: u8, zoid: u8, item: u16, variant: u8);
+            #[link_name = "func_080D0E7C"]
+            fn start_stationary_no_impact_animation(side: u8, zoid: u8, item: u16, variant: u8);
+            #[link_name = "func_080D0F08"]
+            fn start_shield_impact_animation(side: u8, zoid: u8, item: u16, variant: u8);
+            #[link_name = "func_080D0F94"]
+            fn start_scene_animation(side: u8, zoid: u8, animation: u16);
+            #[link_name = "func_080D0FF8"]
+            fn start_sliding_impact_animation(side: u8, zoid: u8, item: u16, variant: u8);
+            #[link_name = "func_080CCE24"]
+            fn show_queued_equipment_name(action: u8);
+            #[link_name = "func_080CCEAC"]
+            fn close_queued_equipment_window(action: u8);
+        }
+        const ANIM_RECORDS: u32 = 0x087D_818C;
+        const MOUNT_PRIORITIES: u32 = 0x087E_D68C;
+        const ZOID_ANIM_SLOT: u32 = 0x0203_4056;
+        const MARKER_X: u16 = 0x300;
+
+        /// Makes every entry of the item's record play the same script, told apart by its x offset.
+        fn with_marked_animation_record(item: u32, body: impl FnOnce()) {
+            let record = ANIM_RECORDS + item * 0x60;
+            let saved: Vec<u8> = (0..0x60).map(|i| rd8(record + i)).collect();
+            let script = rd32(record);
+            for entry in 0..8 {
+                wr32(record + entry * 12, script);
+                wr8(record + entry * 12 + 4, 0);
+                wr16(record + entry * 12 + 6, MARKER_X + entry as u16);
+            }
+            body();
+            for (i, byte) in saved.iter().enumerate() { wr8(record + i as u32, *byte); }
+        }
+        fn played_entry() -> u16 { rd16(ANIM_STATE + 6) - MARKER_X }
+        fn played() -> (u8, u8, u8, u16, u16) {
+            // presentation kind, side, zoid, sprite flags, entry
+            (rd8(ANIM_STATE + 13), rd8(ANIM_STATE + 1), rd8(ANIM_STATE + 2), rd16(ANIM_STATE + 10), played_entry())
+        }
+
+        #[test]
+        fn each_reaction_starter_plays_its_own_entry_of_the_items_record() {
+            let Some(_guard) = setup() else { return };
+            // item 101 is past the per-item x adjustments
+            with_marked_animation_record(101, || {
+                type Starter = unsafe extern "C" fn(u8, u8, u16, u8);
+                let starters: [(Starter, u8, u16); 5] = [
+                    (start_impact_animation, 1, 2),
+                    (start_no_impact_animation, 2, 4),
+                    (start_stationary_no_impact_animation, 3, 4),
+                    (start_shield_impact_animation, 4, 6),
+                    (start_sliding_impact_animation, 6, 2),
+                ];
+                // where tile allocation ends up when it starts from its reset value
+                clear_anim_state();
+                wr32(0x0203_486C, 0x180);
+                unsafe { start_impact_animation(1, 7, 101, 0) };
+                let allocated = rd32(0x0203_486C);
+                for (location, step) in [(0u8, 0u16), (12, 0), (13, 1), (14, 0)] {
+                    for (start, kind, entry) in starters {
+                        clear_anim_state();
+                        wr8(STORY_SETUP + 2, location);
+                        wr16(ANIM_STATE + 10, 0);
+                        wr32(0x0203_486C, 0x200);
+                        unsafe { start(1, 7, 101, 0) };
+                        assert_eq!(played(), (kind, 1, 7, 0x40, entry + step), "location {location} kind {kind}");
+                        assert_eq!(rd32(0x0203_486C), allocated, "tile allocation was reset before loading");
+                    }
+                }
+                wr8(STORY_SETUP + 2, 13);
+                clear_anim_state();
+                unsafe { start_scene_animation(0, 5, 101) };
+                assert_eq!(played(), (5, 0, 5, 0x40, 0), "scene animations ignore the location");
+                wr8(STORY_SETUP + 2, 0);
+            });
+        }
+
+        #[test]
+        fn reaction_starters_pass_the_resource_variant_on() {
+            let Some(_guard) = setup() else { return };
+            with_marked_animation_record(101, || {
+                clear_anim_state();
+                unsafe { start_no_impact_animation(0, 1, 101, 1) };
+                assert_eq!(rd8(ANIM_STATE + 4), 1);
+            });
+        }
+
+        #[test]
+        fn only_the_impact_starter_readies_the_body_and_only_the_sliding_one_slides() {
+            let Some(_guard) = setup() else { return };
+            with_marked_animation_record(101, || {
+                wr8(STORY_SETUP + 2, 0);
+                for (before, state_after_sentinel) in [(0xFFu8, false), (8, true)] {
+                    clear_anim_state();
+                    wr8(ZOID_ANIM_SLOT, before);
+                    wr8(ZOID_ANIM_SLOT + 1, 0x77);
+                    wr8(SLIDE_FRAME, 0);
+                    unsafe { start_impact_animation(0, 1, 101, 0) };
+                    assert_eq!(rd8(ZOID_ANIM_SLOT), 8);
+                    assert_eq!(rd8(ZOID_ANIM_SLOT + 1) == 0x77, state_after_sentinel, "slot before {before}");
+                    assert_eq!(rd8(SLIDE_FRAME), 0);
+                }
+                clear_anim_state();
+                wr8(ZOID_ANIM_SLOT, 0xFF);
+                unsafe { start_sliding_impact_animation(0, 1, 101, 0) };
+                assert_eq!((rd8(ZOID_ANIM_SLOT), rd8(SLIDE_FRAME)), (0xFF, 1));
+                wr8(SLIDE_FRAME, 0);
+            });
+        }
+
+        #[test]
+        fn using_equipment_picks_the_mount_priority_and_the_mounted_entry() {
+            let Some(_guard) = setup() else { return };
+            let zoid = 1u8;
+            let table = MOUNT_PRIORITIES + zoid as u32 * 3;
+            let saved: Vec<u8> = (0..4).map(|i| rd8(table + i)).collect();
+            for (i, value) in [2u8, 3, 0, 2].iter().enumerate() { wr8(table + i as u32, *value); }
+            let weapon = (101..700u32).find(|&i| catalog_flags(i) & 1 == 0).unwrap();
+            let command = (101..700u32).find(|&i| catalog_flags(i) & 1 != 0).unwrap();
+            for (item, is_command) in [(weapon, false), (command, true)] {
+                with_marked_animation_record(item, || {
+                    for slot in 0..6u8 {
+                        clear_anim_state();
+                        wr8(ZOID_ANIM_SLOT, 0xFF);
+                        unsafe { start_equipment_use_animation(1, zoid, item as u16, slot, 0) };
+                        let priority: u16 = if slot < 3 && !is_command { [0x80, 0xC0, 0][slot as usize] } else { 0x40 };
+                        let entry = if (1..=3).contains(&slot) { 1 } else { 0 };
+                        assert_eq!(played(), (0, 1, zoid, priority, entry), "item {item} slot {slot}");
+                        assert_eq!((rd8(ANIM_STATE + 3), rd8(ZOID_ANIM_SLOT)), (slot, slot));
+                    }
+                });
+            }
+            for (i, byte) in saved.iter().enumerate() { wr8(table + i as u32, *byte); }
+        }
+
+        #[test]
+        fn resetting_the_animation_clears_scrolling_and_restarts_the_helpers() {
+            let Some(_guard) = setup() else { return };
+            for address in [ANIM_STATE, 0x0203_4030, 0x0203_404C, 0x0203_4054, 0x0203_4056, 0x0203_4860, SLIDE_FRAME,
+                            0x0203_4862, 0x0203_4863, 0x0203_4869] {
+                wr8(address, 0x55);
+            }
+            for word in 0..6 { wr32(0x0203_4034 + word * 4, 0x1234_5678); }
+            wr32(0x0203_486C, 0);
+            unsafe { reset_battle_animation(-3) };
+            assert_eq!(rds32(0x0203_4034), -768);
+            for word in 1..6 { assert_eq!(rd32(0x0203_4034 + word * 4), 0, "scroll word {word}"); }
+            assert_eq!((rd8(ANIM_STATE), rd8(0x0203_4030), rd32(0x0203_404C), rd8(0x0203_4054)), (0, 1, 0, 0));
+            assert_eq!((rd8(0x0203_4056), rd32(0x0203_486C), rd8(0x0203_4863), rd8(0x0203_4869)), (0xFF, 0x180, 0, 0));
+            assert_eq!((rd8(0x0203_4860), rd8(SLIDE_FRAME)), (0, 0));
+        }
+
+        fn queued_windows_snapshot() -> Vec<u8> {
+            (4..7u8).flat_map(|id| {
+                let window = unsafe { get_window(id) } as u32;
+                (0..0x4D0).map(move |i| rd8(window + i))
+            }).chain((0..0xC80).map(|i| rd8(QUOTE_GLYPH_TILES + i))).collect()
+        }
+        fn prepare_queued_windows() {
+            prepare_quote_window();
+            for id in 4..7u8 {
+                let window = unsafe { get_window(id) } as u32;
+                for i in 0..0x4D0 { if i != 0x13 { wr8(window + i, 0); } }
+            }
+        }
+
+        #[test]
+        fn queued_equipment_names_are_shown_in_the_window_for_their_place() {
+            let Some(_guard) = setup() else { return };
+            let unit = unit_addr(0, 0);
+            reset_unit(0, 0);
+            wr32(BATTLE_STATE + 0x27A8, unit);
+            for (action, script) in [0x0800_4132usize, 0x0800_4148, 0x0800_415E].into_iter().enumerate() {
+                let slot = 3 - action as u8;
+                wr8(SELECTION_RAM + 1 + action as u32, slot);
+                let item = 5 + action as u16;
+                wr16(unit + 0x52 + slot as u32 * 4, item);
+                prepare_queued_windows();
+                unsafe {
+                    run_menu_script(script);
+                    print_window_text_at(rd32(0x087E_E170 + item as u32 * 4), 0, 4 + action as u8, 0, 0);
+                }
+                let expected = queued_windows_snapshot();
+                prepare_queued_windows();
+                unsafe { show_queued_equipment_name(action as u8) };
+                assert_eq!(queued_windows_snapshot(), expected, "action {action}");
+            }
+        }
+
+        #[test]
+        fn closing_a_queued_equipment_window_closes_that_one_only() {
+            let Some(_guard) = setup() else { return };
+            let open_all = || {
+                prepare_queued_windows();
+                for script in [0x0800_4132usize, 0x0800_4148, 0x0800_415E] { unsafe { run_menu_script(script) }; }
+            };
+            open_all();
+            let all_open = queued_windows_snapshot();
+            for (action, script) in [0x0800_4174usize, 0x0800_4177, 0x0800_417A].into_iter().enumerate() {
+                open_all();
+                unsafe { run_menu_script(script) };
+                let expected = queued_windows_snapshot();
+                assert_ne!(expected, all_open);
+                open_all();
+                unsafe { close_queued_equipment_window(action as u8) };
+                assert_eq!(queued_windows_snapshot(), expected, "action {action}");
+            }
+        }
     }
 }

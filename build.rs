@@ -1375,6 +1375,8 @@ fn main() {
 
     println!("cargo:rerun-if-changed=native_shims");
     println!("cargo:rerun-if-changed=build.rs");
+    // Directories are watched recursively, so this also catches header-only edits.
+    println!("cargo:rerun-if-changed={}", decomp_dir.join("src").display());
 
     // 1. Copy and patch headers into OUT_DIR/decomp_tools and OUT_DIR/decomp_src
     let tools_out = out_dir.join("decomp_tools");
