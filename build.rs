@@ -74,6 +74,8 @@ const DECOMP_M1_SOURCES: &[&str] = &[
     // Battle animation effect callbacks and their helpers.
     "battle/create_battle_animation_sprite.c",
     "battle/play_battle_animation_sound.c",
+    "battle/create_battle_angled_projectile_sprite.c",
+    "battle/update_battle_angled_projectile_sprite.c",
     "battle/update_battle_horizontal_projectile_sprite.c",
     "battle/finish_battle_animation_with_sound_and_camera_scroll.c",
     "battle/initialize_battle_beam_strip_effect.c",

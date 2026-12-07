@@ -9340,6 +9340,10 @@ mod tests {
                 fn toggle_shield(sprite: u32);
                 #[link_name = "func_080D2790"]
                 fn animation_sound(slot: u32);
+                #[link_name = "func_080D2660"]
+                fn angled_sprite(group: u32, slot: u32, animation: u32, x: u32, y: u32, flags: u32, angle: u32, speed: u32, mirroring: u32) -> u32;
+                #[link_name = "func_080D2570"]
+                fn angled_projectile(sprite: u32);
             }
             for side in 0..2u32 {
                 for mirroring in 0..4u32 {
@@ -9380,6 +9384,66 @@ mod tests {
                                               &|| { run_rom(0x080D_B964, &[sprite]); });
                     assert_eq!(difference, None, "shield flicker frame {frame}");
                     if rd32(sprite) & 1 == 0 { break; }
+                }
+            }
+            for side in 0..2u32 {
+                for mirroring in 0..4u32 {
+                    for (x, y, angle, speed) in [(30u32, 40u32, 0u32, 0x100u32), (0xFFF0, 0xFFE0, 0x60, 0x480), (200, 100, 0x1C8, 0xFFFF_FD00)] {
+                        let group = stage_effect_group(1, side, 0);
+                        let start = capture_memory();
+                        let mut images = [start.clone(), start];
+                        let args = [group, 1, 0, x, y, 0x400, angle, speed, mirroring];
+                        let difference = lockstep(&mut images, 1, &|| unsafe {
+                            wr32(0x0203_FF00, angled_sprite(args[0], args[1], args[2], args[3], args[4], args[5], args[6], args[7], args[8]));
+                        }, &|| wr32(0x0203_FF00, run_rom(0x080D_2660, &args)));
+                        assert_eq!(difference, None, "angled sprite: side {side} mirroring {mirroring} angle {angle:#x}");
+                    }
+                }
+            }
+            // flight in every direction, starting by each edge, until it leaves
+            let mut left_the_screen = 0;
+            for flags in [0u32, 0x8000] {
+                for angle in [0u32, 1, 0x20, 0x3F, 0x40, 0x41, 0x60, 0x7F, 0x80, 0x81, 0xA0, 0xBF, 0xC0, 0xC1, 0xE0, 0xFF] {
+                    for (x, y) in [(2u16, 2u16), (0xFFF8, 0xFFF8), (252, 140), (120, 80)] {
+                        let group = stage_effect_group(1, 0, 0);
+                        let sprite = unsafe { angled_sprite(group, 0, 0, 0, 0, 0, angle, 0x680, 0) };
+                        assert_ne!(sprite, 0);
+                        wr32(sprite, (rd32(sprite) & !0x8000) | flags);
+                        wr32(sprite + 0x28, ((x as i16 as i32) << 8) as u32);
+                        wr32(sprite + 0x2C, ((y as i16 as i32) << 8) as u32);
+                        let start = capture_memory();
+                        let mut images = [start.clone(), start];
+                        for frame in 0..60u32 {
+                            let difference = lockstep(&mut images, frame, &|| unsafe { angled_projectile(sprite) },
+                                                      &|| { run_rom(0x080D_2570, &[sprite]); });
+                            assert_eq!(difference, None, "flight flags {flags:#x} angle {angle:#x} from {x},{y} frame {frame}");
+                            if rd32(sprite) & 1 == 0 {
+                                left_the_screen += 1;
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+            assert!(left_the_screen > 64, "only {left_the_screen} flights ended");
+            // positions that land exactly on, and one step past, each limit
+            for flags in [0u32, 0x8000] {
+                for angle in [0u32, 0x40, 0x80, 0xC0] {
+                    for limit in [0x1_0000i32, -0x1000, 0x9000] {
+                        for past in [-1i32, 0, 1] {
+                            let group = stage_effect_group(1, 0, 0);
+                            let sprite = unsafe { angled_sprite(group, 0, 0, 0, 0, 0, angle, 0, 0) };
+                            wr32(sprite, (rd32(sprite) & !0x8000) | flags);
+                            let horizontal = angle == 0 || angle == 0x80;
+                            wr32(sprite + 0x28, if horizontal { (limit + past) as u32 } else { 0x4000 });
+                            wr32(sprite + 0x2C, if horizontal { 0x4000 } else { (limit + past) as u32 });
+                            let start = capture_memory();
+                            let mut images = [start.clone(), start];
+                            let difference = lockstep(&mut images, 1, &|| unsafe { angled_projectile(sprite) },
+                                                      &|| { run_rom(0x080D_2570, &[sprite]); });
+                            assert_eq!(difference, None, "limit {limit:#x}{past:+} angle {angle:#x} flags {flags:#x}");
+                        }
+                    }
                 }
             }
             for slot in [0u32, 3, 7, 0x103] {
