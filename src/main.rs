@@ -1,5 +1,7 @@
 mod ffi;
 mod ppu;
+#[cfg(test)]
+mod thumb;
 
 use std::path::PathBuf;
 use std::sync::Arc;

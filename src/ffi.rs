@@ -9130,5 +9130,266 @@ mod tests {
             assert_eq!(rd32(GAME_MODE), 9);
             wr8(SCENE_KIND, 0);
         }
+
+        // ---- battle effect callbacks, compared against the original ROM code ----
+
+        unsafe extern "C" {
+            #[link_name = "native_lookup_rom_func"]
+            fn lookup_rom_func(address: u32) -> *const std::ffi::c_void;
+            #[link_name = "func_080D2328"]
+            fn reset_animation_allocation();
+            #[link_name = "func_08095154"]
+            fn update_sprite_groups();
+            #[link_name = "func_08095098"]
+            fn create_sprite_group(flags: i32, init: u32, update: u32) -> u32;
+            #[link_name = "func_080946A0"]
+            fn update_sprites_and_build_oam();
+            #[link_name = "func_08094578"]
+            fn sort_active_sprites();
+            #[link_name = "func_08092E84"]
+            fn play_song_for_rom(song: u32);
+            #[link_name = "func_080ECD5C"]
+            fn call_function_r0(fn_addr: usize) -> i32;
+            fn native_test_reset_song_log();
+            fn native_test_last_song() -> i32;
+            fn native_test_song_count() -> u32;
+        }
+
+        struct RomHost;
+        impl crate::thumb::Host for RomHost {
+            fn call(&mut self, address: u32, args: [u32; 4]) -> Option<u32> {
+                match address {
+                    0x0809_2E84 => unsafe { play_song_for_rom(args[0]) },
+                    0x0809_46A0 => unsafe { update_sprites_and_build_oam() },
+                    0x0809_4578 => unsafe { sort_active_sprites() },
+                    _ => return None,
+                }
+                Some(0)
+            }
+            fn call_pointer(&mut self, target: u32, _args: [u32; 4]) -> u32 {
+                unsafe { call_function_r0(target as usize) as u32 }
+            }
+        }
+
+        fn run_rom(address: u32, args: &[u32]) -> u32 {
+            crate::thumb::Cpu::call(address, args, &mut RomHost)
+        }
+
+        /// Everything a callback can change, except the interpreter's stack.
+        const COMPARED_MEMORY: [(u32, usize); 6] = [
+            (0x0200_0000, 0x40000), (0x0300_0000, 0x7000), (0x0400_0000, 0x400),
+            (0x0500_0000, 0x400), (0x0600_0000, 0x18000), (0x0700_0000, 0x400),
+        ];
+        fn capture_memory() -> Vec<u8> {
+            let mut image = Vec::new();
+            for (base, size) in COMPARED_MEMORY {
+                image.extend_from_slice(unsafe { std::slice::from_raw_parts(base as usize as *const u8, size) });
+            }
+            image
+        }
+        fn restore_memory(image: &[u8]) {
+            let mut at = 0;
+            for (base, size) in COMPARED_MEMORY {
+                unsafe { std::ptr::copy_nonoverlapping(image[at..].as_ptr(), base as usize as *mut u8, size) };
+                at += size;
+            }
+        }
+        fn first_difference(a: &[u8], b: &[u8]) -> Option<String> {
+            if a == b {
+                return None;
+            }
+            let mut at = 0;
+            for (base, size) in COMPARED_MEMORY {
+                if let Some(i) = (0..size).find(|&i| a[at + i] != b[at + i]) {
+                    let count = (0..size).filter(|&i| a[at + i] != b[at + i]).count();
+                    return Some(format!("{:#010x}: C {:#04x}, ROM {:#04x} ({count} bytes in this region)", base + i as u32, a[at + i], b[at + i]));
+                }
+                at += size;
+            }
+            None
+        }
+
+        /// Runs `c` and `rom` from their own memory images with the same random numbers.
+        fn lockstep(images: &mut [Vec<u8>; 2], seed: u32, c: &dyn Fn(), rom: &dyn Fn()) -> Option<String> {
+            let rolls: Vec<i32> = (0..64u32).map(|i| ((seed.wrapping_mul(2654435761).wrapping_add(i * 40503) >> 7) & 0x7FFF) as i32).collect();
+            let mut songs = [(0, 0); 2];
+            for (side, step) in [c, rom].into_iter().enumerate() {
+                restore_memory(&images[side]);
+                script(&rolls);
+                unsafe { native_test_reset_song_log() };
+                step();
+                songs[side] = unsafe { (native_test_song_count(), native_test_last_song()) };
+                images[side] = capture_memory();
+            }
+            script(&[]);
+            if songs[0] != songs[1] {
+                return Some(format!("sounds (count, last): C {:?}, ROM {:?}", songs[0], songs[1]));
+            }
+            first_difference(&images[0], &images[1])
+        }
+
+        /// The animation header that pairs `kind` with its sprites and sounds. Kinds the
+        /// script runner substitutes (the alternate projectile flash) borrow a neighbour's.
+        fn effect_header(kind: u32) -> i32 {
+            (0..=kind).rev()
+                .find_map(|k| (0..370u32).find(|&h| rd16(0x087D_2338 + h * 28) as u32 == k && rd16(0x087D_2338 + h * 28 + 2) != 0xFFFF))
+                .expect("an animation header") as i32
+        }
+
+        fn stage_effect_group(kind: u32, side: u32, variation: u32) -> u32 {
+            unsafe { clear_sprite_pools() };
+            for i in 0..0x80 { wr8(ANIM_STATE + i, 0); }
+            wr8(ANIM_STATE + 1, side as u8);
+            wr8(ANIM_STATE + 2, 1);
+            for slot in 0..8u32 {
+                wr16(0x0203_4874 + slot * 4, slot as u16 + 1);
+                wr16(0x0203_4894 + slot * 4, (0x100 + slot * 0x20) as u16);
+                wr16(0x0203_48B4 + slot * 4, slot as u16);
+                wr16(0x0203_48D4 + slot * 2, 100 + slot as u16);
+            }
+            unsafe {
+                reset_animation_allocation();
+                load_battle_animation_resources(effect_header(kind));
+            }
+            wr32(0x0203_4034, [0u32, 0x1234, 0xFFFF_E000][variation as usize % 3]);
+            wr32(0x0300_0054, 0);
+            wr32(0x0300_0058, [0u32, 0x0800, 0xFFFF_F700][variation as usize % 3]);
+            wr32(SHIELD_SPRITE, 0);
+            let group = unsafe { create_sprite_group(if side == 0 { 0 } else { 2 }, 0, 0) };
+            assert_ne!(group, 0);
+            wr32(group + 4, 60 + variation * 37);
+            wr32(group + 8, 70 + variation * 11);
+            group
+        }
+
+        #[test]
+        fn ported_effect_callbacks_behave_like_the_rom() {
+            let Some(_guard) = setup() else { return };
+            const TABLE: u32 = 0x087A_2D1C;
+            let callback = |address: u32| -> Option<unsafe extern "C" fn(u64)> {
+                let found = unsafe { lookup_rom_func(address & !1) };
+                (!found.is_null()).then(|| unsafe { std::mem::transmute(found) })
+            };
+            let mut compared = std::collections::BTreeSet::new();
+            let mut failures = Vec::new();
+            let mut frames = 0;
+            for kind in 0..137u32 {
+                let init = rd32(TABLE + kind * 8);
+                let update = rd32(TABLE + kind * 8 + 4);
+                let (c_init, c_update) = (callback(init), callback(update));
+                if c_init.is_none() && c_update.is_none() {
+                    continue;
+                }
+                for (side, variation) in [(0u32, 0u32), (1, 1), (0, 2), (1, 0)] {
+                    let group = stage_effect_group(kind, side, variation);
+                    let start = capture_memory();
+                    let mut images = [start.clone(), start];
+                    let rom_init = || { if init != 0 { run_rom(init, &[group]); } };
+                    let difference = lockstep(&mut images, kind + 1, &|| match c_init {
+                        Some(f) => unsafe { f(group as u64) },
+                        None => rom_init(),
+                    }, &rom_init);
+                    if let Some(d) = difference {
+                        failures.push(format!("kind {kind} init {init:#x} side {side}: {d}"));
+                        break;
+                    }
+                    if c_init.is_some() { compared.insert(init); }
+                    let Some(f) = c_update else { continue };
+                    for frame in 0..300u32 {
+                        // as in a game update: drop dead sprites from the group, run it, then the sprites
+                        let difference = lockstep(&mut images, kind * 1000 + frame, &|| unsafe {
+                            update_sprite_groups();
+                            f(group as u64);
+                            update_sprites_and_build_oam();
+                        }, &|| {
+                            run_rom(0x0809_5154, &[]);
+                            run_rom(update, &[group]);
+                            unsafe { update_sprites_and_build_oam() };
+                        });
+                        if let Some(d) = difference {
+                            failures.push(format!("kind {kind} update {update:#x} side {side} frame {frame}: {d}"));
+                            break;
+                        }
+                        compared.insert(update);
+                        frames += 1;
+                        if rd32(group) & 1 == 0 {
+                            break;
+                        }
+                    }
+                    if rd32(group) & 1 != 0 {
+                        // every state of the effect has to have been compared
+                        failures.push(format!("kind {kind} side {side}: still running in state {}", rd32(group + 0x8C)));
+                    }
+                }
+            }
+            restore_memory(&vec![0u8; capture_memory().len()]);
+            assert!(failures.is_empty(), "{} differ:\n{}", failures.len(), failures.join("\n"));
+            assert_eq!(compared.len(), 85, "functions compared");
+            assert!(frames > 2000, "only {frames} frames compared");
+        }
+
+        #[test]
+        fn ported_effect_helpers_behave_like_the_rom() {
+            let Some(_guard) = setup() else { return };
+            unsafe extern "C" {
+                #[link_name = "func_080D2450"]
+                fn animation_sprite(group: u32, slot: u32, animation: u32, x: u32, y: u32, flags: u32, callback: u32, mirroring: u32) -> u32;
+                #[link_name = "func_080D2528"]
+                fn horizontal_projectile(sprite: u32);
+                #[link_name = "func_080DB964"]
+                fn toggle_shield(sprite: u32);
+                #[link_name = "func_080D2790"]
+                fn animation_sound(slot: u32);
+            }
+            for side in 0..2u32 {
+                for mirroring in 0..4u32 {
+                    for (x, y, flags) in [(30u32, 40u32, 0u32), (0xFFF0, 200, 0x1000), (0x1_0050, 0x1_0020, 0x400)] {
+                        let group = stage_effect_group(1, side, 0);
+                        wr32(group + 0xA8, 0x200);
+                        let start = capture_memory();
+                        let mut images = [start.clone(), start];
+                        let args = [group, 3, 1, x, y, flags, 0x080D_2529, mirroring];
+                        let difference = lockstep(&mut images, 1, &|| unsafe {
+                            wr32(0x0203_FF00, animation_sprite(args[0], args[1], args[2], args[3], args[4], args[5], args[6], args[7]));
+                        }, &|| wr32(0x0203_FF00, run_rom(0x080D_2450, &args)));
+                        assert_eq!(difference, None, "sprite: side {side} mirroring {mirroring} at {x:#x},{y:#x}");
+                    }
+                }
+            }
+            // moving projectiles leave the screen on whichever side they face
+            // including positions that land exactly on each edge
+            for (flags, x) in [(0u32, 10u16), (0, 0xFFF4), (0, 0xFFF8), (0x8000, 248), (0x8000, 250), (0x8000, 100), (0, 100)] {
+                let group = stage_effect_group(1, 0, 0);
+                let sprite = unsafe { animation_sprite(group, 0, 0, 0, 40, 0, 0, 0) };
+                wr32(sprite, rd32(sprite) | flags);
+                wr16(sprite + 4, x);
+                wr32(0x0203_FF00, sprite);
+                let start = capture_memory();
+                let mut images = [start.clone(), start];
+                let speed_offset = 0x28; // user data
+                for image in &mut images {
+                    restore_memory(image);
+                    for offset in 0..4 { wr16(sprite + speed_offset + offset * 2, 8); }
+                    *image = capture_memory();
+                }
+                for frame in 0..6u32 {
+                    let difference = lockstep(&mut images, frame, &|| unsafe { horizontal_projectile(sprite) },
+                                              &|| { run_rom(0x080D_2528, &[sprite]); });
+                    assert_eq!(difference, None, "projectile flags {flags:#x} x {x} frame {frame}");
+                    let difference = lockstep(&mut images, frame, &|| unsafe { toggle_shield(sprite) },
+                                              &|| { run_rom(0x080D_B964, &[sprite]); });
+                    assert_eq!(difference, None, "shield flicker frame {frame}");
+                    if rd32(sprite) & 1 == 0 { break; }
+                }
+            }
+            for slot in [0u32, 3, 7, 0x103] {
+                stage_effect_group(1, 0, 0);
+                let start = capture_memory();
+                let mut images = [start.clone(), start];
+                let difference = lockstep(&mut images, 1, &|| unsafe { animation_sound(slot) },
+                                          &|| { run_rom(0x080D_2790, &[slot]); });
+                assert_eq!(difference, None, "sound slot {slot:#x}");
+            }
+        }
     }
 }

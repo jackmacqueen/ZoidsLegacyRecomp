@@ -31,8 +31,15 @@ void InitializeSongTracks(void) {}
 void PlayOrContinueSong(s32 song_id) asm("func_08092E74");
 void PlayOrContinueSong(s32 song_id) { (void)song_id; }
 
+/* Test hook: what was last asked to play, and how often. */
+static s32 g_last_song;
+static u32 g_song_count;
+void native_test_reset_song_log(void) { g_last_song = 0; g_song_count = 0; }
+s32 native_test_last_song(void) { return g_last_song; }
+u32 native_test_song_count(void) { return g_song_count; }
+
 void PlaySong(s32 song_id) asm("func_08092E84");
-void PlaySong(s32 song_id) { (void)song_id; }
+void PlaySong(s32 song_id) { g_last_song = song_id; g_song_count++; }
 
 void StartMusicPlayerPlayback(s32 player_idx, s32 song_id) asm("func_08092E94");
 void StartMusicPlayerPlayback(s32 player_idx, s32 song_id) { (void)player_idx; (void)song_id; }

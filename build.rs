@@ -71,6 +71,87 @@ const DECOMP_M1_SOURCES: &[&str] = &[
     "battle/battle_scene_target_reaction.c",
     "battle/battle_scene_combination.c",
     "game/modes/run_battle_scene.c",
+    // Battle animation effect callbacks and their helpers.
+    "battle/create_battle_animation_sprite.c",
+    "battle/play_battle_animation_sound.c",
+    "battle/update_battle_horizontal_projectile_sprite.c",
+    "battle/finish_battle_animation_with_sound_and_camera_scroll.c",
+    "battle/initialize_battle_beam_strip_effect.c",
+    "battle/initialize_battle_charged_beam_effect.c",
+    "battle/initialize_battle_charged_cyan_orb_projectile_effect.c",
+    "battle/initialize_battle_cyan_beam_scroll_effect.c",
+    "battle/initialize_battle_cyan_beam_sequence_white_flash_effect.c",
+    "battle/initialize_battle_cyan_column_white_fade_explosion_effect.c",
+    "battle/initialize_battle_cyan_column_white_fade_explosion_with_initial_shake_effect.c",
+    "battle/initialize_battle_cyan_paired_slash_effect.c",
+    "battle/initialize_battle_diagonal_missile_impact_effect.c",
+    "battle/initialize_battle_dust_burst_and_rising_smoke_effect.c",
+    "battle/initialize_battle_facing_horizontal_slash_effect.c",
+    "battle/initialize_battle_facing_strike_particle_and_fragment_effect.c",
+    "battle/initialize_battle_fixed_x_cyan_beam_effect.c",
+    "battle/initialize_battle_fixed_x_palette_cycling_beam_effect.c",
+    "battle/initialize_battle_fixed_x_thin_cyan_beam_effect.c",
+    "battle/initialize_battle_flame_arc_particle_and_ring_projectile_effect.c",
+    "battle/initialize_battle_flame_ring_sine_impact_burst_effect.c",
+    "battle/initialize_battle_green_orb_cloud_impact_effect.c",
+    "battle/initialize_battle_held_frame_projectile_flash_effect.c",
+    "battle/initialize_battle_lightning_explosion_white_flash_effect.c",
+    "battle/initialize_battle_lightning_fade_effect.c",
+    "battle/initialize_battle_lightning_fade_spark_and_particle_effect.c",
+    "battle/initialize_battle_lightning_impact_effect.c",
+    "battle/initialize_battle_lightning_particle_effect.c",
+    "battle/initialize_battle_missile_explosion_column_effect.c",
+    "battle/initialize_battle_missile_impact_effect.c",
+    "battle/initialize_battle_offset_lightning_effect.c",
+    "battle/initialize_battle_palette_cycling_beam_sine_impact_trail_effect.c",
+    "battle/initialize_battle_projectile_flash_effect.c",
+    "battle/initialize_battle_purple_paired_slash_effect.c",
+    "battle/initialize_battle_purple_ring_impact_effect.c",
+    "battle/initialize_battle_purple_ring_wave_effect.c",
+    "battle/initialize_battle_random_height_held_frame_projectile_effect.c",
+    "battle/initialize_battle_random_height_missile_effect.c",
+    "battle/initialize_battle_random_height_yellow_orb_effect.c",
+    "battle/initialize_battle_random_height_yellow_streak_projectile_effect.c",
+    "battle/initialize_battle_random_offset_diagonal_green_orb_effect.c",
+    "battle/initialize_battle_random_offset_diagonal_missile_effect.c",
+    "battle/initialize_battle_random_x_falling_streak_effect.c",
+    "battle/initialize_battle_red_sweeping_sector_window_effect.c",
+    "battle/initialize_battle_rising_green_orb_smoke_effect.c",
+    "battle/initialize_battle_rising_missile_impact_fragment_fan_effect.c",
+    "battle/initialize_battle_rising_purple_slash_white_flash_effect.c",
+    "battle/initialize_battle_rotating_triangle_charge_palette_cycling_beam_effect.c",
+    "battle/initialize_battle_rotating_triangle_charge_thin_beam_effect.c",
+    "battle/initialize_battle_scanline_window_opening_effect.c",
+    "battle/initialize_battle_screen_width_beam_effect.c",
+    "battle/initialize_battle_screen_width_purple_ring_effect.c",
+    "battle/initialize_battle_screen_width_smoke_trail_effect.c",
+    "battle/initialize_battle_segmented_beam_effect.c",
+    "battle/initialize_battle_segmented_smoke_trail_effect.c",
+    "battle/initialize_battle_selectable_missile_impact_effect.c",
+    "battle/initialize_battle_selectable_missile_motion_effect.c",
+    "battle/initialize_battle_single_sprite_effect.c",
+    "battle/initialize_battle_single_sprite_sound_effect.c",
+    "battle/initialize_battle_smoke_trail_impact_effect.c",
+    "battle/initialize_battle_smoke_trail_impact_return_effect.c",
+    "battle/initialize_battle_smoke_trail_ring_impact_effect.c",
+    "battle/initialize_battle_thin_beam_ray_impact_effect.c",
+    "battle/initialize_battle_tilted_turquoise_ring_particle_effect.c",
+    "battle/initialize_battle_yellow_orb_cloud_impact_effect.c",
+    "battle/initialize_battle_yellow_orb_smoke_effect.c",
+    "battle/initialize_battle_yellow_particle_beam_charge_effect.c",
+    "battle/spawn_battle_scrolling_loop_sprite_effect.c",
+    "battle/spawn_battle_scrolling_loop_yellow_streak_effect.c",
+    "battle/update_battle_alternate_projectile_flash_effect.c",
+    "battle/update_battle_cyan_beam_scroll_effect.c",
+    "battle/update_battle_delayed_projectile_effect.c",
+    "battle/update_battle_extended_delayed_projectile_effect.c",
+    "battle/update_battle_facing_strike_effect.c",
+    "battle/update_battle_held_frame_projectile_flash_effect.c",
+    "battle/update_battle_projectile_flash_effect.c",
+    "battle/update_battle_random_height_held_frame_projectile_effect.c",
+    "battle/update_battle_segmented_beam_effect.c",
+    "battle/update_battle_semitransparent_single_sprite_sound_effect.c",
+    "battle/update_battle_yellow_particle_beam_charge_effect.c",
     "battle/apply_battle_target_outcome.c",
     "battle/select_battle_target_choice.c",
     "battle/select_battle_equipment_slot.c",
@@ -1492,6 +1573,7 @@ fn main() {
     let mut all_defined_func08 = BTreeSet::new();
     for (_, txt) in &compiled_sources_text {
         collect_func08_defs(txt, &mut all_defined_func08);
+        collect_labelled_func08_defs(txt, &mut all_defined_func08);
     }
     collect_func08_defs(&all_shims_joined, &mut all_defined_func08);
 
@@ -1623,6 +1705,29 @@ fn main() {
 
     println!("cargo:rustc-link-lib=m");
     println!("cargo:rustc-link-arg=-Wl,{}", ld_path.display());
+}
+
+/// Functions labelled by a prototype (`void F(void) asm("func_08...");`) and
+/// defined later in the same file, which the source map only lists by address
+/// when they are first in their file.
+fn collect_labelled_func08_defs(src: &str, out: &mut BTreeSet<String>) {
+    let cleaned = strip_comments(src);
+    for statement in cleaned.split(';') {
+        let Some(label) = statement.find("asm(\"func_08") else { continue };
+        let head = &statement[..label];
+        let Some(open) = head.find('(') else { continue };
+        let name = head[..open]
+            .trim_end()
+            .rsplit(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+            .next()
+            .unwrap_or("");
+        if name.is_empty() || detect_defined_symbol(src, name).is_none() {
+            continue;
+        }
+        if let Some(end) = statement[label + 5..].find('"') {
+            out.insert(statement[label + 5..label + 5 + end].to_string());
+        }
+    }
 }
 
 fn collect_func08_defs(src: &str, out: &mut BTreeSet<String>) {
@@ -1924,6 +2029,44 @@ fn collect_header_paths(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
+/// GBA records store 4-byte pointers, so reading one through a host pointer
+/// type touches 8 bytes and runs into the next field.
+fn check_pointer_sized_fields(rel: &str, txt: &str, errors: &mut Vec<String>) {
+    for (number, line) in strip_comments(txt).lines().enumerate() {
+        if line.trim_start().starts_with('#') {
+            continue;
+        }
+        for macro_name in ["BATTLE_ANIMATION_FIELD(", "BATTLE_SPRITE_FIELD("] {
+            for (start, _) in line.match_indices(macro_name) {
+                // the type is the second argument; skip a nested first argument
+                let mut depth = 0i32;
+                let mut argument = 0;
+                let mut field_type = String::new();
+                for ch in line[start + macro_name.len()..].chars() {
+                    match ch {
+                        '(' => depth += 1,
+                        ')' => depth -= 1,
+                        ',' if depth == 0 => {
+                            argument += 1;
+                            if argument == 2 {
+                                break;
+                            }
+                            continue;
+                        }
+                        _ => {}
+                    }
+                    if argument == 1 {
+                        field_type.push(ch);
+                    }
+                }
+                if field_type.contains('*') {
+                    errors.push(format!("{rel}:{}: pointer-typed GBA field access ({macro_name}..{field_type}..)", number + 1));
+                }
+            }
+        }
+    }
+}
+
 fn run_static_porting_checks(
     compiled_sources_text: &[(String, String)],
     shim_texts: &[String],
@@ -1945,6 +2088,7 @@ fn run_static_porting_checks(
     for (rel, txt) in compiled_sources_text {
         file_text_map.insert(rel.clone(), txt.as_str());
         check_unhandled_inline_asm(rel, txt, &mut errors);
+        check_pointer_sized_fields(rel, txt, &mut errors);
         check_struct_pointers(rel, txt, None, &mut errors);
         scan_func_sigs(txt, func_aliases, &mut defs, &mut decls, rel);
         let mut search = 0usize;
