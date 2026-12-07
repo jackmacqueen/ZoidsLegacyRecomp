@@ -7727,7 +7727,7 @@ mod tests {
 
         #[repr(C)]
         #[derive(Default, Clone, Copy)]
-        struct Scene { phase: u16, stats: u32, group: u32, queued_ep: i16, actions: u8, help: u8, refresh: u8, portrait_pilot: u8, target_index: u8, previews: [u32; 6] }
+        struct Scene { phase: u16, stats: u32, group: u32, queued_ep: i16, actions: u8, help: u8, refresh: u8, portrait_pilot: u8, target_index: u8, animation_result: u8, previews: [u32; 6] }
 
         unsafe extern "C" {
             #[link_name = "LoadBattleScene"]
@@ -8763,6 +8763,372 @@ mod tests {
             wr8(SCENE_CANCELLED, 1);
             unsafe { show_target(&mut scene) };
             assert_eq!((rd32(GAME_MODE), rd8(SCENE_CANCELLED), scene.phase), (9, 0, 0x3000));
+        }
+
+        // ---- battle scene: reactions, the combination scenes and the scene loop ----
+
+        unsafe extern "C" {
+            #[link_name = "StartBattleSceneReaction"]
+            fn start_reaction(action: u8, outcome: u8);
+            #[link_name = "FinishBattleSceneReaction"]
+            fn finish_reaction(scene: *mut Scene, outcome: u8) -> i32;
+            #[link_name = "RunBattleSceneReactions"]
+            fn run_reactions(scene: *mut Scene);
+            #[link_name = "RevealBattleSceneSubject"]
+            fn reveal_subject();
+            #[link_name = "StepBattleScene"]
+            fn step_scene(scene: *mut Scene);
+            #[link_name = "func_080CD6D8"]
+            fn run_battle_scene();
+            #[link_name = "func_080D0D50"]
+            fn impact_animation(side: u8, zoid: u8, item: u16, variant: u8);
+            #[link_name = "func_080D0DF0"]
+            fn no_impact_animation(side: u8, zoid: u8, item: u16, variant: u8);
+            #[link_name = "func_080D0E7C"]
+            fn stationary_animation(side: u8, zoid: u8, item: u16, variant: u8);
+            #[link_name = "func_080D0F08"]
+            fn shield_animation(side: u8, zoid: u8, item: u16, variant: u8);
+            #[link_name = "func_080D0FF8"]
+            fn sliding_animation(side: u8, zoid: u8, item: u16, variant: u8);
+            #[link_name = "func_080D0F94"]
+            fn scene_item_animation(side: u8, zoid: u8, item: u16);
+        }
+        const CAMERA_STATE: u32 = 0x0203_4030;
+        const BLEND_SHADOWS: u32 = 0x0300_004E;
+
+        fn animation_snapshot() -> Vec<u8> { (1..0x18).map(|i| rd8(ANIM_STATE + i)).collect() }
+        fn reset_animation_state() {
+            unsafe { clear_sprite_pools() };
+            for i in 0..0x60 { wr8(ANIM_STATE + i, 0); }
+        }
+
+        /// Side 0 unit 0 attacks side 1 unit 3, which the scene is showing.
+        fn stage_reaction(actions: u8, outcomes: &[u8]) -> Scene {
+            let mut scene = acting_scene(0, 0);
+            stage_outcome(&plain_hit(0));
+            wr8(SELECTION, actions);
+            for action in 0..3u32 {
+                wr8(SELECTION + 1 + action, 2);
+                wr8(SELECTION + 4 + action, 3);
+                let outcome = outcomes.get(action as usize).copied().unwrap_or(0);
+                wr8(SELECTION + 7 + action * 12 + 6 + 3, outcome);
+                let preview = choice_addr(2, action, 3) + 4 + 0x48 + 3 * 0xC;
+                wr16(preview + 4, 10);
+                wr16(preview + 8, 10);
+            }
+            wr32(BATTLE_STATE + 0x27A8, unit_addr(0, 0));
+            wr8(SCENE_SIDE, 1);
+            wr8(SCENE_SIDE + 1, 3);
+            wr32(SCENE_ACTING_UNIT, unit_addr(1, 3));
+            wr8(unit_addr(1, 3) + 0x70, 2);
+            wr8(STORY_SETUP + 5, 0);
+            wr32(SHIELD_SPRITE, 0);
+            for i in 0..3 { wr16(BLEND_SHADOWS + i * 2, 0); }
+            reset_animation_state();
+            prepare_quote_window();
+            scene.stats = STAT_BUFFER;
+            scene
+        }
+
+        #[test]
+        fn the_reaction_animation_matches_the_outcome_and_the_targets_effects() {
+            let Some(_guard) = setup() else { return };
+            type Starter = unsafe extern "C" fn(u8, u8, u16, u8);
+            // (outcome, effect on the target, piercing, animation)
+            let cases: [(u8, u16, u16, Starter); 9] = [
+                (1, 0, 0, no_impact_animation), (2, 25, 0, stationary_animation), (8, 21, 0, no_impact_animation),
+                (5, 21, 0, sliding_animation), (3, 0, 0, impact_animation), (3, 21, 0, shield_animation),
+                (3, 21, 0x100, impact_animation), (4, 25, 0, impact_animation), (6, 21, 0, shield_animation),
+            ];
+            for (outcome, effect, piercing, starter) in cases {
+                stage_reaction(2, &[0, outcome]);
+                if effect != 0 { set_effect(1, 3, 0, effect, 100); }
+                wr16(action_addr(2, 1), piercing);
+                let zoid = rd8(unit_addr(1, 3));
+                let item = rd16(unit_addr(0, 0) + 0x52 + 2 * 4);
+                reset_animation_state();
+                unsafe { starter(1, zoid, item, 0) };
+                let expected = animation_snapshot();
+                reset_animation_state();
+                unsafe { start_reaction(1, outcome) };
+                assert_eq!(animation_snapshot(), expected, "outcome {outcome} effect {effect} pierce {piercing:#x}");
+                assert_ne!(queue_flags(), 0, "the action is applied");
+            }
+        }
+
+        #[test]
+        fn the_reaction_uses_the_attackers_mount_for_the_animation_version() {
+            let Some(_guard) = setup() else { return };
+            stage_reaction(1, &[3]);
+            let item = plain_weapon();
+            set_equipment(0, 0, 4, item);
+            wr8(SELECTION + 1, 4);
+            wr8(unit_addr(0, 0), 1);
+            let form = unsafe { zoid_form_index(1) } as u32;
+            let control = rd8(ANIM_RECORDS + item * 0x60 + 2 * 12 + 4) & 3;
+            for mount in [0u8, 5] {
+                wr8(unit_addr(0, 0) + 30 + form * 4, mount);
+                reset_animation_state();
+                unsafe { start_reaction(0, 3) };
+                assert_eq!(rd8(ANIM_STATE + 4), ((mount == 5) as u8 + control).min(2), "mount {mount}");
+            }
+        }
+
+        #[test]
+        fn a_blended_portrait_is_faded_out_before_the_reaction() {
+            let Some(_guard) = setup() else { return };
+            for (blend, eva, evb, faded) in [(0xD95u16, 16u16, 16u16, true), (0xD94, 16, 16, false),
+                                             (0xD95, 15, 16, false), (0xD95, 16, 15, false)] {
+                stage_reaction(1, &[3]);
+                let portrait = SCRATCH_SPRITE;
+                wr32(PORTRAIT_SPRITE, portrait);
+                wr32(portrait, 0x0000_0401);
+                wr16(BLEND_SHADOWS, blend);
+                wr16(BLEND_SHADOWS + 2, eva);
+                wr16(BLEND_SHADOWS + 4, evb);
+                unsafe { start_reaction(0, 3) };
+                // the animation that follows sets its own blend control
+                let after = (rd16(BLEND_SHADOWS + 4), rd32(portrait));
+                assert_eq!(after, if faded { (0, 1) } else { (evb, 0x401) }, "{blend:#x} {eva} {evb}");
+            }
+        }
+        const SCRATCH_SPRITE: u32 = 0x0203_FF00;
+
+        #[test]
+        fn the_pilot_comments_and_a_destroyed_or_skipped_reaction_ends_the_list() {
+            let Some(_guard) = setup() else { return };
+            // (outcome, hp, result in, quote kind, line, goes on, result out)
+            for (outcome, hp, result, kind, line, more, after) in [
+                (1u8, 100u16, 1u8, 3u32, 0i32, true, 1u8), (2 | 8, 100, 1, 3, 1, true, 1), (5, 0, 1, 3, 0, true, 1),
+                (3 | 0x10, 100, 1, 2, 2, true, 1), (3, 100, 2, 2, 0, false, 2), (4, 0, 1, 4, 0, false, 3),
+                (3, 0, 2, 4, 0, false, 2),
+            ] {
+                let mut scene = stage_reaction(1, &[outcome]);
+                wr16(unit_addr(1, 3) + 6, hp);
+                scene.animation_result = result;
+                prepare_quote_window();
+                unsafe { clear_window(1); show_pilot_action_quote(1, 0, 2, kind, line) };
+                let expected = window_snapshot();
+                prepare_quote_window();
+                let goes_on = unsafe { clear_window(1); finish_reaction(&mut scene, outcome) };
+                assert!(window_snapshot() == expected, "quote for outcome {outcome} hp {hp}");
+                assert_eq!((goes_on != 0, scene.animation_result), (more, after), "outcome {outcome} hp {hp} result {result}");
+            }
+        }
+
+        #[test]
+        fn a_shield_that_ran_out_is_removed_after_the_reaction() {
+            let Some(_guard) = setup() else { return };
+            // (shield still active, hp, removed)
+            for (active, hp, removed) in [(true, 100u16, false), (false, 100, true), (false, 0, false)] {
+                let mut scene = stage_reaction(1, &[3]);
+                set_effect(1, 3, 0, 21, 100);
+                unsafe { reveal_subject() };
+                let sprite = rd32(SHIELD_SPRITE);
+                assert_ne!(sprite, 0);
+                let before = rd32(sprite);
+                if !active { set_effect(1, 3, 0, 0, 0); }
+                wr16(unit_addr(1, 3) + 6, hp);
+                scene.animation_result = 1;
+                prepare_quote_window();
+                unsafe { finish_reaction(&mut scene, 3) };
+                assert_eq!(rd32(SHIELD_SPRITE) == 0, removed, "active {active} hp {hp}");
+                assert_eq!(rd32(sprite) != before, removed, "active {active} hp {hp}");
+            }
+        }
+
+        /// Plays the part of the frame updates: ends every animation that starts
+        /// with `status`, after clearing any screen transition. Returns how many.
+        fn drive_animations(status: u8) -> (std::sync::Arc<std::sync::atomic::AtomicBool>, std::thread::JoinHandle<u32>) {
+            use std::sync::atomic::{AtomicBool, Ordering};
+            let stop = std::sync::Arc::new(AtomicBool::new(false));
+            let seen = stop.clone();
+            let handle = std::thread::spawn(move || {
+                let byte = ANIM_STATE as usize as *mut u8;
+                let mut count = 0;
+                let start = std::time::Instant::now();
+                let camera = CAMERA_STATE as usize as *mut u8;
+                while !seen.load(Ordering::SeqCst) && start.elapsed().as_secs() < 5 {
+                    if unsafe { std::ptr::read_volatile(camera) } > 1 {
+                        unsafe { std::ptr::write_volatile(camera, 0) };
+                    }
+                    if unsafe { std::ptr::read_volatile(byte) } == 1 {
+                        std::thread::sleep(std::time::Duration::from_millis(20));
+                        unsafe { std::ptr::write_volatile(TRANSITION_FLAGS as usize as *mut u8, 0) };
+                        std::thread::sleep(std::time::Duration::from_millis(20));
+                        unsafe { std::ptr::write_volatile(byte, status) };
+                        count += 1;
+                    }
+                }
+                count
+            });
+            (stop, handle)
+        }
+        fn stop_driving(driver: (std::sync::Arc<std::sync::atomic::AtomicBool>, std::thread::JoinHandle<u32>)) -> u32 {
+            driver.0.store(true, std::sync::atomic::Ordering::SeqCst);
+            driver.1.join().unwrap()
+        }
+
+        #[test]
+        fn reactions_play_in_order_and_unshown_actions_still_apply() {
+            let Some(_guard) = setup() else { return };
+            // (outcomes, hp, animation ends as, animations shown, hp left, result)
+            for (outcomes, hp, ends, shown, left, result) in [
+                ([3u8, 3, 3], 500u16, 0u8, 3u32, 470u16, 1u8),
+                ([3, 0, 3], 500, 0, 2, 480, 1),
+                ([3, 3, 3], 500, 3, 1, 470, 2),
+                ([3, 3, 3], 15, 0, 2, 0, 3),
+            ] {
+                let mut scene = stage_reaction(3, &outcomes);
+                wr16(unit_addr(1, 3) + 6, hp);
+                let driver = drive_animations(ends);
+                unsafe { run_reactions(&mut scene) };
+                assert_eq!(stop_driving(driver), shown, "outcomes {outcomes:?} hp {hp}");
+                assert_eq!((target_hp(), scene.animation_result, scene.phase), (left, result, 0x3030), "outcomes {outcomes:?} hp {hp}");
+            }
+        }
+
+        #[test]
+        fn the_target_is_held_then_faded_out_before_the_next_one() {
+            let Some(_guard) = setup() else { return };
+            let mut scene = acting_scene(0, 0);
+            scene.phase = 0x3030;
+            wr8(TRANSITION_FLAGS, 0);
+            unsafe { step_scene(&mut scene) };
+            assert_eq!(scene.phase, 0x3040);
+            assert_ne!(rd8(TRANSITION_FLAGS), 0, "fading out");
+            scene.target_index = 2;
+            wr8(0x0300_0075, 0);
+            wr8(TRANSITION_FLAGS, 0);
+            unsafe { step_scene(&mut scene) };
+            assert_eq!((scene.phase, scene.target_index, rd8(0x0300_0075)), (0x3000, 3, 1));
+        }
+
+        #[test]
+        fn the_attack_loop_records_how_the_last_animation_ended() {
+            let Some(_guard) = setup() else { return };
+            // (animation ends as, animations shown, result)
+            for (ends, shown, result) in [(0u8, 2u32, 1u8), (3, 1, 2)] {
+                let mut scene = staged_selection(find_weapon(false));
+                wr8(SELECTION_RAM, 2);
+                reset_animation_state();
+                wr8(CAMERA_STATE, 0);
+                let driver = drive_animations(ends);
+                unsafe { run_attacks(&mut scene) };
+                assert_eq!(stop_driving(driver), shown);
+                assert_eq!((scene.animation_result, scene.phase), (result, 0x2010));
+            }
+            // B while added equipment folds away skips the remaining actions
+            let weapon = find_weapon(false);
+            let mut scene = staged_selection(weapon);
+            set_equipment(0, 0, 4, weapon);
+            wr8(SELECTION_RAM, 2);
+            wr8(SELECTION_RAM + 1, 4);
+            let folding = (1..150u8).find(|&zoid| unsafe {
+                clear_sprite_pools();
+                start_zoid_equipment_animation(zoid, 9);
+                equipment_animation_ready() == 0
+            }).expect("a zoid whose slot 4 equipment folds away");
+            wr8(unit_addr(0, 0), folding);
+            reset_animation_state();
+            wr8(CAMERA_STATE, 0);
+            wr16(0x0300_000C, 2);
+            let driver = drive_animations(0);
+            unsafe { run_attacks(&mut scene) };
+            assert_eq!(stop_driving(driver), 1);
+            assert_eq!(scene.animation_result, 2);
+            wr16(0x0300_000C, 0);
+        }
+        unsafe extern "C" {
+            #[link_name = "RunBattleSceneAttacks"]
+            fn run_attacks(scene: *mut Scene);
+        }
+
+        #[test]
+        fn the_scene_loop_steps_each_kind_of_phase() {
+            let Some(_guard) = setup() else { return };
+            let mut scene = staged_selection(find_weapon(false));
+            for (phase, next) in [(0xFF00u16, 0xFF10u16), (0xFF10, 0xFF10), (0x500, 0x1000), (0x1234, 0x1234)] {
+                scene.phase = phase;
+                unsafe { step_scene(&mut scene) };
+                assert_eq!(scene.phase, next, "phase {phase:#x}");
+            }
+        }
+
+        #[test]
+        fn the_combination_scenes_play_their_animation_and_return_to_battle() {
+            let Some(_guard) = setup() else { return };
+            for (phase, item) in [(0x4000u16, 0x320u16), (0x5000, 0x321)] {
+                let mut scene = acting_scene(0, 1);
+                wr8(STORY_SETUP + 5, 0);
+                wr8(SHAKE_STATE, 0);
+                unsafe { reset_scanline_window() };
+                wr8(CAMERA_STATE, 0);
+                reset_animation_state();
+                unsafe { scene_item_animation(0, 1, item) };
+                let expected_animation = animation_snapshot();
+                prepare_quote_window();
+                unsafe { clear_window(1) };
+                if phase == 0x4000 {
+                    unsafe { show_pilot_action_quote(0, item, 2, 1, 0) };
+                } else {
+                    unsafe { print_window_text(0x0810_8C60, 0, 1) };
+                }
+                let expected_window = window_snapshot();
+
+                reset_animation_state();
+                prepare_quote_window();
+                unsafe { clear_window(1) };
+                wr32(GAME_MODE, 10);
+                wr8(SCENE_CANCELLED, 1);
+                wr8(TRANSITION_FLAGS, 0);
+                scene.phase = phase;
+                let driver = drive_animations(0);
+                unsafe { step_scene(&mut scene) };
+                assert_eq!(stop_driving(driver), 1);
+                assert_eq!(animation_snapshot(), expected_animation, "phase {phase:#x}");
+                assert!(window_snapshot() == expected_window, "phase {phase:#x}");
+                assert_eq!((rd32(GAME_MODE), rd8(SCENE_CANCELLED)), (9, 0));
+                assert_ne!(rd8(TRANSITION_FLAGS), 0, "fading out");
+            }
+        }
+
+        #[test]
+        fn the_scene_runs_from_loading_until_the_mode_changes() {
+            let Some(_guard) = setup() else { return };
+            // a blank scene just waits to be told to leave
+            let _scene = acting_scene(0, 1);
+            wr8(0x0203_0664, 1);
+            wr32(GAME_MODE, 10);
+            wr8(TRANSITION_FLAGS, 0);
+            wr32(0x0300_0054 + 4, 77);
+            wr32(0x0300_0054 + 20, 77);
+            let leave = finish_when(GAME_MODE, 10, 9);
+            unsafe { run_battle_scene() };
+            assert!(leave.join().unwrap());
+            assert_eq!((rd16(0x0300_004C), rd16(0x0400_0008), rd32(0x0300_0058), rd32(0x0300_0068)), (0x1D40, 0x4086, 0, 0));
+
+            // an ordinary one loads the unit and plays through to the end
+            let _scene = acting_scene(0, 1);
+            wr8(0x0203_0664, 0);
+            wr8(SCENE_KIND, 2);
+            wr32(GAME_MODE, 10);
+            wr8(TRANSITION_FLAGS, 0);
+            reset_animation_state();
+            prepare_quote_window();
+            let driver = drive_animations(0);
+            let settle = std::thread::spawn(|| {
+                // the last fade out has to finish for the scene to return
+                let start = std::time::Instant::now();
+                while start.elapsed().as_secs() < 5 && rd32(GAME_MODE) != 9 {}
+                std::thread::sleep(std::time::Duration::from_millis(30));
+                wr8(TRANSITION_FLAGS, 0);
+            });
+            unsafe { run_battle_scene() };
+            settle.join().unwrap();
+            assert_eq!(stop_driving(driver), 1);
+            assert_eq!(rd32(GAME_MODE), 9);
+            wr8(SCENE_KIND, 0);
         }
     }
 }
