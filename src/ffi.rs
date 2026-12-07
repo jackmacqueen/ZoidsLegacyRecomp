@@ -7727,7 +7727,7 @@ mod tests {
 
         #[repr(C)]
         #[derive(Default, Clone, Copy)]
-        struct Scene { phase: u16, stats: u32, group: u32, queued_ep: i16, actions: u8, help: u8 }
+        struct Scene { phase: u16, stats: u32, group: u32, queued_ep: i16, actions: u8, help: u8, refresh: u8, previews: [u32; 6] }
 
         unsafe extern "C" {
             #[link_name = "LoadBattleScene"]
@@ -8192,6 +8192,278 @@ mod tests {
                 unsafe { check_equipment_choice(&mut scene) };
                 assert_eq!((scene.phase, scene.help), (phase, 0));
             }
+        }
+
+        // ---- battle scene: target selection and committing the actions ----
+
+        unsafe extern "C" {
+            #[link_name = "SetUpBattleTargetSelection"]
+            fn set_up_target_selection(scene: *mut Scene);
+            #[link_name = "SetUpBattleTargetPreviews"]
+            fn set_up_target_previews(scene: *mut Scene, side: u8);
+            #[link_name = "RunBattleTargetSelection"]
+            fn run_target_selection(scene: *mut Scene, side: u8);
+            #[link_name = "ConfirmBattleAction"]
+            fn confirm_action(scene: *mut Scene);
+            #[link_name = "ResolveBattleActionPrompt"]
+            fn resolve_prompt(scene: *mut Scene, offered_another: i32, result: u8, choice: u8);
+            #[link_name = "CommitBattleActions"]
+            fn commit_actions(scene: *mut Scene);
+            #[link_name = "RollBattleSceneOutcomes"]
+            fn roll_outcomes(scene: *mut Scene);
+            #[link_name = "TotalBattleActionEpCost"]
+            fn total_ep_cost(scene: *mut Scene);
+        }
+        const PREFERENCE_COUNTS: u32 = 0x0202_18E4 + 0x691C;
+        const PREFERENCE_SLOTS: u32 = 0x0202_18E4 + 0x6922;
+
+        fn queued_window_record() -> Vec<u8> {
+            let window = unsafe { get_window(4) } as u32;
+            (0..0x4D0).map(|i| rd8(window + i)).collect()
+        }
+        /// Position `choice` of the action in slot 0 hits just the unit at that position.
+        fn target_preview(choice: u32, side: u32, unit: u32) -> u32 {
+            CHOICES + 12 + choice * 0x94 + 4 + side * 0x48 + unit * 0xC
+        }
+        fn staged_targets(side: u32) -> Scene {
+            let scene = staged_selection(find_weapon(false));
+            for choice in 0..6 {
+                for s in 0..2 {
+                    for unit in 0..6 {
+                        wr16(target_preview(choice, s, unit), (s == side && unit == choice) as u16);
+                        wr16(target_preview(choice, s, unit) + 2, 150);
+                    }
+                }
+            }
+            for unit in 0..6 {
+                wr8(unit_addr(side, unit), 1);
+                wr16(unit_addr(side, unit) + 6, 200 + unit as u16);
+            }
+            scene
+        }
+
+        #[test]
+        fn items_that_need_no_aiming_are_queued_at_once() {
+            let Some(_guard) = setup() else { return };
+            // (area, flags, choice stored, next phase)
+            for (area, flags, choice, phase) in [(7u8, 4u16, 0u8, 0x400u16), (6, 4, 2, 0x400), (1, 4, 9, 0x200), (1, 0, 9, 0x300), (5, 1, 9, 0x300)] {
+                let mut scene = staged_selection(find_weapon(false));
+                wr8(SCENE_SIDE + 1, 2);
+                wr8(SELECTION_RAM, 1);
+                wr8(SELECTION_RAM + 4 + 1, 9);
+                wr8(STAT_BUFFER + 9, area);
+                wr16(STAT_BUFFER + 2, flags);
+                prepare_queued_windows();
+                unsafe { show_queued_equipment_name(0) };
+                let open = queued_window_record();
+                unsafe { set_up_target_selection(&mut scene) };
+                assert_eq!((rd8(SELECTION_RAM + 4 + 1), scene.phase), (choice, phase), "area {area} flags {flags}");
+                // the queued names are only put away when a chooser opens
+                assert_eq!(queued_window_record() == open, phase == 0x400, "area {area}");
+            }
+        }
+
+        #[test]
+        fn each_side_gets_a_readout_at_every_position() {
+            let Some(_guard) = setup() else { return };
+            for (side, phase, positions) in [
+                (1u8, 0x210u16, [(48, 72), (48, 40), (48, 8), (16, 72), (16, 40), (16, 8)]),
+                (0, 0x310, [(16, 8), (16, 40), (16, 72), (48, 8), (48, 40), (48, 72)]),
+            ] {
+                let mut scene = staged_targets(side as u32);
+                unsafe { set_up_target_previews(&mut scene, side) };
+                assert_eq!(scene.phase, phase);
+                for (i, (x, y)) in positions.into_iter().enumerate() {
+                    let group = scene.previews[i];
+                    assert_eq!((rds32(group + 4), rds32(group + 8)), (x, y), "side {side} position {i}");
+                    for field in [0x8C, 0x90, 0x94, 0x98] { assert_eq!(rds32(group + field), 0); }
+                }
+            }
+        }
+
+        #[test]
+        fn the_ally_grid_reverses_every_direction() {
+            let Some(_guard) = setup() else { return };
+            unsafe extern "C" {
+                #[link_name = "func_080CBE8C"]
+                fn move_choice(side: u8, row_delta: i32, column_delta: i32);
+            }
+            // (side, key, row step, column step)
+            let cases: [(u8, u16, i32, i32); 8] = [
+                (1, 0x20, -1, 0), (1, 0x10, 1, 0), (1, 0x40, 0, -1), (1, 0x80, 0, 1),
+                (0, 0x20, 1, 0), (0, 0x10, -1, 0), (0, 0x40, 0, 1), (0, 0x80, 0, -1),
+            ];
+            for (side, key, row, column) in cases {
+                for start in [1u8, 4] {
+                    let stage = || {
+                        let mut scene = staged_targets(side as u32);
+                        unsafe { set_up_target_previews(&mut scene, side) };
+                        wr8(SELECTION_RAM + 4, start);
+                        scene
+                    };
+                    stage();
+                    unsafe { move_choice(side, row, column) };
+                    let expected = rd8(SELECTION_RAM + 4);
+                    let mut scene = stage();
+                    wr16(REPEATED_KEYS, key);
+                    wr16(NEW_KEYS, 1);
+                    unsafe { run_target_selection(&mut scene, side) };
+                    assert_eq!(rd8(SELECTION_RAM + 4), expected, "side {side} key {key:#x} start {start}");
+                }
+            }
+        }
+
+        #[test]
+        fn readouts_show_hp_and_hit_rate_where_the_choice_would_land() {
+            let Some(_guard) = setup() else { return };
+            // (side, rate in the table, hidden flag, hp shown, rate shown)
+            for (side, rate, hidden, hp, shown) in [(1u8, 150i16, false, 202, 99), (1, 40, false, 202, 40), (1, 99, true, -1, 99), (0, 40, true, 202, 100)] {
+                let mut scene = staged_targets(side as u32);
+                unsafe { set_up_target_previews(&mut scene, side) };
+                wr8(SELECTION_RAM + 4, 2);
+                for choice in 0..6 { wr16(target_preview(choice, side as u32, 2) + 2, rate as u16); }
+                if hidden { wr16(unit_addr(side as u32, 2) + 4, 0x40); }
+                for group in scene.previews { wr32(group + 0x8C, 7); wr32(group + 0x90, 7); }
+                // a readout already showing is left alone, one that is no longer hit is cleared
+                wr32(scene.previews[5] + 0x94, 55);
+                wr16(NEW_KEYS, 1);
+                unsafe { run_target_selection(&mut scene, side) };
+                let read = |i: usize| (rds32(scene.previews[i] + 0x94), rds32(scene.previews[i] + 0x98));
+                assert_eq!(read(2), (hp, shown), "side {side} rate {rate}");
+                assert_eq!((rds32(scene.previews[2] + 0x8C), rds32(scene.previews[2] + 0x90)), (0, 0));
+                assert_eq!((read(5), read(0)), ((0, 0), (0, 0)));
+                assert_eq!(scene.refresh, 0);
+
+                let mut scene = staged_targets(side as u32);
+                unsafe { set_up_target_previews(&mut scene, side) };
+                wr8(SELECTION_RAM + 4, 2);
+                wr32(scene.previews[2] + 0x98, 12);
+                wr16(NEW_KEYS, 1);
+                unsafe { run_target_selection(&mut scene, side) };
+                assert_eq!((rds32(scene.previews[2] + 0x94), rds32(scene.previews[2] + 0x98)), (0, 12));
+            }
+        }
+
+        #[test]
+        fn leaving_the_target_chooser_restores_the_queued_names() {
+            let Some(_guard) = setup() else { return };
+            for (key, phase) in [(1u16, 0x400u16), (2, 0x110), (3, 0x400)] {
+                let stage = || {
+                    let scene = staged_targets(1);
+                    wr8(SELECTION_RAM, 1);
+                    prepare_queued_windows();
+                    unsafe { show_queued_equipment_name(0); close_queued_equipment_window(0) };
+                    scene
+                };
+                // what showing the name again by hand gives
+                let _ = stage();
+                let closed = queued_window_record();
+                unsafe { show_queued_equipment_name(0) };
+                let reopened = queued_window_record();
+                assert!(closed[..16] != reopened[..16]);
+                let mut scene = stage();
+                unsafe { set_up_target_previews(&mut scene, 1) };
+                wr16(NEW_KEYS, key);
+                unsafe { run_target_selection(&mut scene, 1) };
+                assert_eq!(scene.phase, phase, "key {key}");
+                // the tile numbers depend on what else was printed, so compare the window header
+                assert!(queued_window_record()[..16] == reopened[..16]);
+            }
+        }
+
+        #[test]
+        fn the_prompt_answer_queues_another_commits_or_takes_the_action_back() {
+            let Some(_guard) = setup() else { return };
+            // (another offered, menu result, choice, next phase, action kept)
+            let cases = [
+                (1, 1u8, 0u8, 0x110u16, true), (1, 1, 1, 0x410, true), (1, 1, 2, 0x110, false), (1, 2, 0, 0x110, false), (1, 2, 1, 0x110, false),
+                (0, 1, 0, 0x410, true), (0, 1, 1, 0x110, false), (0, 2, 0, 0x110, false),
+            ];
+            for (offered, result, choice, phase, kept) in cases {
+                let mut scene = staged_selection(find_weapon(false));
+                set_stats(0, 0);
+                scene.queued_ep = 30;
+                wr8(SELECTION_RAM, 2);
+                unsafe { resolve_prompt(&mut scene, offered, result, choice) };
+                assert_eq!((scene.phase, rd8(SELECTION_RAM), scene.queued_ep),
+                           (phase, if kept { 2 } else { 1 }, if kept { 30 } else { 20 }),
+                           "offered {offered} result {result} choice {choice}");
+            }
+        }
+
+        #[test]
+        fn another_action_is_offered_only_after_a_ranged_weapon_with_actions_left() {
+            let Some(_guard) = setup() else { return };
+            // (actions allowed, flags, attributes, phase after pressing A on the first choice)
+            for (allowed, flags, attributes, phase) in [(2u8, 0u16, 0u32, 0x110u16), (1, 0, 0, 0x410), (2, 1, 0, 0x410), (2, 0, 0x10, 0x410)] {
+                let item = find_weapon(false);
+                let mut scene = staged_selection(item);
+                set_equipment(0, 0, 1, item);
+                set_stats(flags, attributes);
+                scene.actions = allowed;
+                scene.queued_ep = 5;
+                wr16(NEW_KEYS, 1);
+                unsafe { confirm_action(&mut scene) };
+                assert_eq!((scene.phase, rd8(SELECTION_RAM), scene.queued_ep), (phase, 1, 15), "allowed {allowed} flags {flags} attributes {attributes:#x}");
+            }
+        }
+
+        #[test]
+        fn committing_remembers_the_units_picks() {
+            let Some(_guard) = setup() else { return };
+            let mut scene = staged_selection(find_weapon(false));
+            wr8(SCENE_SIDE + 1, 4);
+            wr8(SELECTION_RAM, 2);
+            wr8(SELECTION_RAM + 1, 5);
+            wr8(SELECTION_RAM + 2, 3);
+            for i in 0..18 { wr8(PREFERENCE_SLOTS + i, 0xEE); }
+            unsafe { commit_actions(&mut scene) };
+            assert_eq!(rd8(PREFERENCE_COUNTS + 4), 2);
+            let slots: Vec<u8> = (11..16).map(|i| rd8(PREFERENCE_SLOTS + i)).collect();
+            assert_eq!(slots, [0xEE, 5, 3, 0xEE, 0xEE]);
+            assert_eq!(scene.phase, 0x420);
+        }
+
+        #[test]
+        fn rolling_outcomes_draws_the_scenes_random_values() {
+            let Some(_guard) = setup() else { return };
+            let mut scene = staged_selection(find_weapon(false));
+            wr8(STORY_SETUP, 0);
+            let values = BATTLE_STATE + 0xA1AC;
+            let mut seen = [false; 3];
+            for _ in 0..20 {
+                for i in 0..3 { wr8(values + i, 9); }
+                unsafe { roll_outcomes(&mut scene) };
+                for i in 0..3 { seen[rd8(values + i) as usize] = true; }
+            }
+            assert_eq!(seen, [true; 3]);
+            assert_eq!(scene.phase, 0x500);
+        }
+
+        #[test]
+        fn the_queued_ep_cost_is_the_sum_over_the_actions() {
+            let Some(_guard) = setup() else { return };
+            let items = [find_weapon(false), find_weapon(true)];
+            let mut scene = staged_selection(items[0]);
+            set_equipment(0, 0, 1, items[1]);
+            let cost = |slot: u8| {
+                unsafe { build_equipment_stats_for_total(0, 0, slot as u32, 0, STAT_BUFFER) };
+                rd16(STAT_BUFFER + 0x10) as i16
+            };
+            let (first, second) = (cost(0), cost(1));
+            assert!(first > 0 && second > 0);
+            wr8(SELECTION_RAM + 1, 0);
+            wr8(SELECTION_RAM + 2, 1);
+            for (count, total) in [(0u8, 0i16), (1, first), (2, first + second)] {
+                wr8(SELECTION_RAM, count);
+                scene.queued_ep = 77;
+                unsafe { total_ep_cost(&mut scene) };
+                assert_eq!((scene.queued_ep, scene.phase), (total, 0x1000), "count {count}");
+            }
+        }
+        unsafe extern "C" {
+            #[link_name = "func_080E8C90"]
+            fn build_equipment_stats_for_total(side: u32, slot: u32, equipment: u32, action: u32, out: u32) -> u16;
         }
     }
 }
