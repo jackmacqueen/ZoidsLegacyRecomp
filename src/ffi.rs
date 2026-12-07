@@ -9357,7 +9357,7 @@ mod tests {
             }
             restore_memory(&vec![0u8; capture_memory().len()]);
             assert!(failures.is_empty(), "{} differ:\n{}", failures.len(), failures.join("\n"));
-            assert_eq!(compared.len(), 140, "functions compared");
+            assert_eq!(compared.len(), 151, "functions compared");
             assert!(frames > 2000, "only {frames} frames compared");
         }
 
@@ -9387,6 +9387,16 @@ mod tests {
                 fn rising_missile(sprite: u32);
                 #[link_name = "func_080D6E6C"]
                 fn falling_missile(sprite: u32);
+                #[link_name = "func_080D8B70"]
+                fn rising_orb(sprite: u32);
+                #[link_name = "func_080D8C38"]
+                fn targeted_rising_orb(sprite: u32);
+                #[link_name = "func_080D8D20"]
+                fn targeted_falling_orb(sprite: u32);
+                #[link_name = "func_080D980C"]
+                fn level_orb(sprite: u32);
+                #[link_name = "func_080D98C0"]
+                fn targeted_level_orb(sprite: u32);
                 #[link_name = "func_080D2754"]
                 fn sprite_at(sprite: u32, x: i32, y: i32) -> u32;
                 #[link_name = "func_080D2660"]
@@ -9556,6 +9566,39 @@ mod tests {
                 }
             }
             assert!(stopped >= 60, "only {stopped} missiles stopped");
+            // orbs: likewise
+            let mut stopped = 0;
+            for (address, update) in [(0x080D_8B70u32, rising_orb as unsafe extern "C" fn(u32)),
+                                      (0x080D_8C38, targeted_rising_orb), (0x080D_8D20, targeted_falling_orb),
+                                      (0x080D_980C, level_orb), (0x080D_98C0, targeted_level_orb)] {
+                let departing = address == 0x080D_8B70 || address == 0x080D_980C;
+                for flags in [0u32, 0x8000] {
+                    for (x, y, target) in [(120u32, 80u32, 0u32), (200, 80, 90), (40, 80, 150), (7, 4, 0), (8, 5, 0),
+                                           (231, 108, 0), (232, 103, 0), (120, 0xFFF0, 0), (0, 3, 0), (240, 107, 0),
+                                           (1, 1, 0), (239, 0, 0), (9, 3, 0)] {
+                        let group = stage_effect_group(60, 0, 0);
+                        let orb = unsafe { angled_sprite(group, 0, 0, x, y, 0, 0, 0, 0) };
+                        wr32(orb, (rd32(orb) & !0x8000) | flags);
+                        wr16(orb + 4, x as u16);
+                        wr16(orb + 6, y as u16);
+                        wr32(orb + 0x28, group);
+                        wr32(orb + 0x2C, 0);
+                        wr32(orb + 0x30, if departing { 0 } else { target });
+                        let start = capture_memory();
+                        let mut images = [start.clone(), start];
+                        for frame in 0..40u32 {
+                            let difference = lockstep(&mut images, frame, &|| unsafe { update(orb) },
+                                                      &|| { run_rom(address, &[orb]); });
+                            assert_eq!(difference, None, "orb {address:#x} flags {flags:#x} {x},{y} target {target} frame {frame}");
+                            if rd32(orb) & 0x2_0000 != 0 {
+                                stopped += 1;
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+            assert!(stopped >= 60, "only {stopped} orbs stopped");
             // the arrival test, around the exact position on each side
             for flags in [0u32, 0x8000] {
                 for x in [59u32, 60, 61, 179, 180, 181] {
