@@ -9302,7 +9302,9 @@ mod tests {
                     }
                     if c_init.is_some() { compared.insert(init); }
                     let Some(f) = c_update else { continue };
+                    let mut before_last = Vec::new();
                     for frame in 0..300u32 {
+                        before_last.clone_from(&images[1]);
                         // as in a game update: drop dead sprites from the group, run it, then the sprites
                         let difference = lockstep(&mut images, kind * 1000 + frame, &|| unsafe {
                             update_sprite_groups();
@@ -9323,6 +9325,30 @@ mod tests {
                             break;
                         }
                     }
+                    // Playback rarely leaves a late slot as the last one in use, so
+                    // replay the final frame with each slot occupied in turn: this
+                    // checks how many slots the effect waits for before ending.
+                    if rd32(group) & 1 == 0 && side == 0 && variation == 0 {
+                        restore_memory(&before_last);
+                        unsafe { update_sprite_groups() };
+                        let finishing = capture_memory();
+                        for slot in 0..32u32 {
+                            restore_memory(&finishing);
+                            if rd32(group + 0x0C + slot * 4) != 0 {
+                                continue;
+                            }
+                            wr32(group + 0x0C + slot * 4, 0x0203_FF00);
+                            let occupied = capture_memory();
+                            let mut probe = [occupied.clone(), occupied];
+                            let difference = lockstep(&mut probe, 1, &|| unsafe { f(group as u64) },
+                                                      &|| { run_rom(update, &[group]); });
+                            if let Some(d) = difference {
+                                failures.push(format!("kind {kind} finishing with slot {slot} in use: {d}"));
+                                break;
+                            }
+                        }
+                        restore_memory(&images[1]);
+                    }
                     if rd32(group) & 1 != 0 {
                         // every state of the effect has to have been compared
                         failures.push(format!("kind {kind} side {side}: still running in state {}", rd32(group + 0x8C)));
@@ -9331,7 +9357,7 @@ mod tests {
             }
             restore_memory(&vec![0u8; capture_memory().len()]);
             assert!(failures.is_empty(), "{} differ:\n{}", failures.len(), failures.join("\n"));
-            assert_eq!(compared.len(), 97, "functions compared");
+            assert_eq!(compared.len(), 118, "functions compared");
             assert!(frames > 2000, "only {frames} frames compared");
         }
 
@@ -9347,6 +9373,12 @@ mod tests {
                 fn toggle_shield(sprite: u32);
                 #[link_name = "func_080D2790"]
                 fn animation_sound(slot: u32);
+                #[link_name = "func_080D3E9C"]
+                fn offscreen_trail(sprite: u32);
+                #[link_name = "func_080D3F6C"]
+                fn targeted_trail(sprite: u32);
+                #[link_name = "func_080D2754"]
+                fn sprite_at(sprite: u32, x: i32, y: i32) -> u32;
                 #[link_name = "func_080D2660"]
                 fn angled_sprite(group: u32, slot: u32, animation: u32, x: u32, y: u32, flags: u32, angle: u32, speed: u32, mirroring: u32) -> u32;
                 #[link_name = "func_080D2570"]
@@ -9450,6 +9482,45 @@ mod tests {
                                                       &|| { run_rom(0x080D_2570, &[sprite]); });
                             assert_eq!(difference, None, "limit {limit:#x}{past:+} angle {angle:#x} flags {flags:#x}");
                         }
+                    }
+                }
+            }
+            // smoke trail heads: both directions, with and without a target
+            let mut stopped = 0;
+            for (address, update) in [(0x080D_3E9Cu32, offscreen_trail as unsafe extern "C" fn(u32)), (0x080D_3F6C, targeted_trail)] {
+                for flags in [0u32, 0x8000] {
+                    for (x, target) in [(120u32, 0u32), (200, 90), (40, 150), (8, 0), (232, 0), (120, 56), (15, 0), (16, 0), (223, 0), (224, 0)] {
+                        let group = stage_effect_group(20, 0, 0);
+                        let head = unsafe { angled_sprite(group, 0, 0, x, 80, 0, 0, 0, 0) };
+                        wr32(head, (rd32(head) & !0x8000) | flags);
+                        wr16(head + 4, x as u16);
+                        wr32(head + 0x28, group);
+                        wr32(head + 0x2C, 0);
+                        wr32(head + 0x30, target);
+                        let start = capture_memory();
+                        let mut images = [start.clone(), start];
+                        for frame in 0..40u32 {
+                            let difference = lockstep(&mut images, frame, &|| unsafe { update(head) },
+                                                      &|| { run_rom(address, &[head]); });
+                            assert_eq!(difference, None, "trail {address:#x} flags {flags:#x} x {x} target {target} frame {frame}");
+                            if rd32(head) & 0x2_0000 != 0 {
+                                stopped += 1;
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+            assert!(stopped >= 16, "only {stopped} trails stopped");
+            // the arrival test, around the exact position on each side
+            for flags in [0u32, 0x8000] {
+                for x in [59u32, 60, 61, 179, 180, 181] {
+                    for y in [79u32, 80, 81] {
+                        wr32(0x0203_FF00, flags);
+                        wr16(0x0203_FF04, x as u16);
+                        wr16(0x0203_FF06, y as u16);
+                        assert_eq!(unsafe { sprite_at(0x0203_FF00, 60, 80) }, run_rom(0x080D_2754, &[0x0203_FF00, 60, 80]),
+                                   "at position: flags {flags:#x} {x},{y}");
                     }
                 }
             }
