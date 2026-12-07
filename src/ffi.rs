@@ -7722,5 +7722,476 @@ mod tests {
                 assert_eq!(queued_windows_snapshot(), expected, "action {action}");
             }
         }
+
+        // ---- battle scene: entry and equipment selection phases ----
+
+        #[repr(C)]
+        #[derive(Default, Clone, Copy)]
+        struct Scene { phase: u16, stats: u32, group: u32, queued_ep: i16, actions: u8, help: u8 }
+
+        unsafe extern "C" {
+            #[link_name = "LoadBattleScene"]
+            fn load_scene(scene: *mut Scene);
+            #[link_name = "OpenBattleScene"]
+            fn open_scene(scene: *mut Scene);
+            #[link_name = "EnterBattleScene"]
+            fn enter_scene(scene: *mut Scene);
+            #[link_name = "ChooseBattleSceneFirstAction"]
+            fn choose_first_action(scene: *mut Scene);
+            #[link_name = "SetUpBattleEquipmentSelection"]
+            fn set_up_equipment_selection(scene: *mut Scene);
+            #[link_name = "ShowBattleEquipmentSelection"]
+            fn show_equipment_selection(scene: *mut Scene);
+            #[link_name = "RunBattleEquipmentSelection"]
+            fn run_equipment_selection(scene: *mut Scene);
+            #[link_name = "CheckBattleEquipmentChoice"]
+            fn check_equipment_choice(scene: *mut Scene);
+            #[link_name = "GetBattleEquipmentRefusal"]
+            fn equipment_refusal(scene: *const Scene) -> u32;
+        }
+        const SCENE_KIND: u32 = 0x0203_3F34;
+        const SCENE_CANCELLED: u32 = 0x0203_3F35;
+        const SCENE_ACTING_UNIT: u32 = 0x0203_3F38;
+        const SHIELD_SPRITE: u32 = 0x0203_3F4C;
+        const PORTRAIT_SPRITE: u32 = 0x0203_3F50;
+        const GAME_MODE: u32 = 0x0202_1690;
+        const NEW_KEYS: u32 = 0x0300_000E;
+        const REPEATED_KEYS: u32 = 0x0300_6034;
+        const RULE_FLAGS: u32 = 0x0202_F090;
+        const SCENE_SCROLL: u32 = 0x0203_4034;
+
+        /// A battle where `slot` of `side` is acting, with a real zoid.
+        fn acting_scene(side: u32, slot: u32) -> Scene {
+            unsafe { clear_sprite_pools() };
+            for s in 0..2 { for u in 0..8 { reset_unit(s, u); } }
+            for s in 0..2 { wr8(SIDE_COMMANDS + s, 0); }
+            wr8(unit_addr(side, slot), 1);
+            for u in 0..8 { wr8(unit_addr(side, u) + 0x70, 2); }
+            wr8(BATTLE_STATE + 0x27A4, side as u8);
+            wr8(BATTLE_STATE + 0x27A5, slot as u8);
+            wr32(BATTLE_STATE + 0x27A8, unit_addr(side, slot));
+            wr8(SCENE_SIDE, side as u8);
+            wr8(SCENE_SIDE + 1, slot as u8);
+            wr32(SCENE_ACTING_UNIT, unit_addr(side, slot));
+            wr32(RULE_FLAGS, 0);
+            wr8(SCENE_KIND, 0);
+            Scene { stats: STAT_BUFFER, ..Scene::default() }
+        }
+
+        #[test]
+        fn a_support_unit_speaks_through_the_first_pilot_able_to() {
+            let Some(_guard) = setup() else { return };
+            // the portrait is four 8x8-tile rows in object memory
+            let portrait = || (0..0x400).map(|i| rd8(0x0601_0000 + 0x3DC * 32 + i)).collect::<Vec<u8>>();
+            let shown = |slot: u32, arrange: &dyn Fn()| {
+                let mut scene = acting_scene(0, slot);
+                arrange();
+                for i in 0..0x400 { wr8(0x0601_0000 + 0x3DC * 32 + i, 0); }
+                unsafe { load_scene(&mut scene) };
+                portrait()
+            };
+            let own = |pilot: u8| shown(0, &move || wr8(unit_addr(0, 0) + 0x70, pilot));
+            let (third, fourth) = (own(3), own(4));
+            assert!(third != fourth);
+            let speakers = |first: u32| shown(6, &move || {
+                for unit in 0..7 { wr8(unit_addr(0, unit) + 0x70, 2); }
+                wr8(unit_addr(0, 3) + 0x70, 3);
+                wr8(unit_addr(0, 4) + 0x70, 4);
+                for unit in first..5 { give_ability(0, unit, 17); }
+            });
+            assert!(speakers(3) == third);
+            assert!(speakers(4) == fourth);
+            // nobody able: the portrait comes from the record after the six active units
+            let nobody = shown(6, &|| { wr8(unit_addr(0, 6) + 0x70, 4); });
+            assert!(nobody == fourth);
+        }
+
+        #[test]
+        fn loading_the_scene_copies_the_actor_and_chooses_the_backdrop() {
+            let Some(_guard) = setup() else { return };
+            // (unit flags, battle location, location shown)
+            let cases = [(0u8, 3u8, 3u8), (0x40, 3, 13), (0x40, 15, 13), (0x40, 16, 16), (0xC0, 11, 11), (0xC0, 10, 13), (0x40, 11, 13), (0x80, 11, 11)];
+            for (flags, location, shown) in cases {
+                let side = 1;
+                let mut scene = acting_scene(side, 2);
+                wr8(SCENE_SIDE, 9);
+                wr8(SCENE_SIDE + 1, 9);
+                wr32(SCENE_ACTING_UNIT, 0);
+                wr8(unit_addr(side, 2) + 0x36, flags);
+                wr8(STORY_SETUP + 1, location);
+                wr8(STORY_SETUP + 2, 0xEE);
+                unsafe { load_scene(&mut scene) };
+                assert_eq!(rd8(STORY_SETUP + 2), shown, "flags {flags:#x} location {location}");
+                assert_eq!((rd8(SCENE_SIDE), rd8(SCENE_SIDE + 1), rd32(SCENE_ACTING_UNIT)), (1, 2, unit_addr(1, 2)));
+            }
+            wr8(STORY_SETUP + 1, 0);
+            wr8(STORY_SETUP + 2, 0);
+        }
+
+        #[test]
+        fn loading_the_scene_places_the_portrait_and_resets_the_scroll() {
+            let Some(_guard) = setup() else { return };
+            for (side, x) in [(0u32, -1i16), (1, 193)] {
+                for (kind, phase, scroll) in [(0u8, 0x10u16, -256i32), (2, 0x5000, 16)] {
+                    let mut scene = acting_scene(side, 0);
+                    wr8(SCENE_KIND, kind);
+                    unsafe { load_scene(&mut scene) };
+                    let portrait = rd32(PORTRAIT_SPRITE);
+                    assert_eq!((rd16(portrait + 4) as i16, rd16(portrait + 6) as i16), (x, 114), "side {side}");
+                    assert_eq!((scene.phase, rds32(SCENE_SCROLL)), (phase, scroll << 8), "kind {kind}");
+                }
+            }
+            wr8(SCENE_KIND, 0);
+        }
+
+        #[test]
+        fn opening_the_scene_brings_up_the_units_active_effects() {
+            let Some(_guard) = setup() else { return };
+            let mut scene = acting_scene(0, 1);
+            wr32(SHIELD_SPRITE, 0x1234);
+            wr8(SHAKE_STATE, 0);
+            wr8(WINDOW_MODE, 0);
+            unsafe { open_scene(&mut scene) };
+            assert_eq!((scene.phase, scene.group, rd32(SHIELD_SPRITE), rd8(SHAKE_STATE), rd8(WINDOW_MODE)), (0x20, 0, 0, 0, 0));
+
+            for (side, x_of) in [(0u32, 0u32), (1, 4)] {
+                let mut scene = acting_scene(side, 1);
+                set_effect(side, 1, 0, 21, 5);
+                set_effect(side, 1, 1, 28, 0);
+                set_effect(side, 1, 2, 9, 0);
+                wr32(unit_addr(side, 1) + 0xE4 + 24, 0x4000_0000);
+                wr16(unit_addr(side, 1) + 0x264, 1);
+                unsafe { open_scene(&mut scene) };
+                let anchors = 0x087E_B08C + 32u32;
+                let x = if side == 0 { rd16(anchors + x_of) as i16 } else { (0x100u16.wrapping_sub(rd16(anchors + x_of))) as i16 };
+                let sprite = rd32(SHIELD_SPRITE);
+                assert_ne!(sprite, 0);
+                assert_eq!((rd16(sprite + 4) as i16, rd16(sprite + 6) as i16), (x, rd16(anchors + 6) as i16), "side {side}");
+                assert_ne!(rd8(SHAKE_STATE), 0);
+                assert_ne!(rd8(WINDOW_MODE), 0);
+                unsafe { reset_scanline_window() };
+            }
+            wr8(SHAKE_STATE, 0);
+        }
+
+        #[test]
+        fn a_combined_attack_leader_gets_the_charging_particles() {
+            let Some(_guard) = setup() else { return };
+            let mut scene = acting_scene(0, 4);
+            wr8(SIDE_COMMANDS, 47);
+            unsafe { open_scene(&mut scene) };
+            assert_ne!(scene.group, 0);
+            let anchors = 0x087E_B08C + 32u32;
+            assert_eq!((rds32(scene.group + 4), rds32(scene.group + 8), rds32(scene.group + 0x8C)),
+                       (rd16(anchors + 0x10) as i16 as i32, rd16(anchors + 0x12) as i16 as i32, 1));
+            wr8(SIDE_COMMANDS, 0);
+        }
+
+        #[test]
+        fn after_entering_the_player_chooses_unless_the_choice_is_made_for_them() {
+            let Some(_guard) = setup() else { return };
+            for (side, slot, effect, phase) in [(0u32, 0u32, None, 0x100u16), (0, 5, None, 0x100), (0, 6, None, 0x500),
+                                                (0, 0, Some(35u16), 0x420), (0, 0, Some(27), 0x420), (1, 0, Some(27), 0x500)] {
+                let mut scene = acting_scene(side, slot);
+                if let Some(kind) = effect { set_effect(side, slot, 0, kind, 0); }
+                wr8(STORY_SETUP, 1);
+                unsafe { choose_first_action(&mut scene) };
+                assert_eq!(scene.phase, phase, "side {side} slot {slot} effect {effect:?}");
+            }
+            // the enemy's random values are drawn only outside link battles
+            let values = BATTLE_STATE + 0xA1AC;
+            for (mode, expected, left) in [(1u8, [9u8, 9, 9], 3u32), (0, [0, 1, 2], 0)] {
+                let mut scene = acting_scene(1, 0);
+                wr8(STORY_SETUP, mode);
+                for i in 0..3 { wr8(values + i, 9); }
+                script(&[0, 0x4000, 0x7FFF]);
+                unsafe { choose_first_action(&mut scene) };
+                assert_eq!(([rd8(values), rd8(values + 1), rd8(values + 2)], unconsumed()), (expected, left), "mode {mode}");
+                script(&[]);
+            }
+            wr8(STORY_SETUP, 0);
+        }
+
+        #[test]
+        fn a_quick_exit_scene_skips_straight_past_the_camera() {
+            let Some(_guard) = setup() else { return };
+            let mut scene = acting_scene(0, 0);
+            wr8(SCENE_KIND, 1);
+            unsafe { enter_scene(&mut scene) };
+            assert_eq!((scene.phase, rd8(0x0203_4030)), (0x4000, 2));
+            wr8(SCENE_KIND, 0);
+        }
+
+        #[test]
+        fn abilities_decide_how_many_actions_may_be_queued() {
+            let Some(_guard) = setup() else { return };
+            // (abilities, auxiliary extra action, actions)
+            let cases: [(&[u8], bool, u8); 7] = [(&[], false, 1), (&[], true, 1), (&[1], false, 2), (&[1], true, 3),
+                                              (&[2], false, 3), (&[2], true, 3), (&[1, 2], false, 3)];
+            for (abilities, auxiliary, actions) in cases {
+                let mut scene = acting_scene(0, 0);
+                weapon_unit(find_weapon(false));
+                wr8(unit_addr(0, 0), 1);
+                for (i, kind) in abilities.iter().enumerate() {
+                    wr8(unit_addr(0, 0) + 0x70 + 8 + i as u32, *kind);
+                    wr16(unit_addr(0, 0) + 0x70 + 0x12 + i as u32 * 2, 1);
+                }
+                if auxiliary { give_aux_effect(0, 0, 23, 1); }
+                prepare_quote_window();
+                scene.queued_ep = 7;
+                wr8(SELECTION_RAM, 2);
+                let window = unsafe { get_window(1) } as u32;
+                wr32(window, 0xFF);
+                unsafe { set_up_equipment_selection(&mut scene) };
+                assert_eq!((scene.actions, scene.phase, scene.queued_ep), (actions, 0x110, 0), "{abilities:?} auxiliary {auxiliary}");
+                assert_eq!((rd8(SELECTION_RAM), rd32(window)), (0, 0xEF));
+            }
+        }
+
+        fn staged_selection(item: u32) -> Scene {
+            let mut scene = acting_scene(0, 0);
+            weapon_unit(item);
+            wr8(unit_addr(0, 0), 1);
+            wr16(unit_addr(0, 0) + 8, 500);
+            wr16(unit_addr(0, 0) + 0x3E, 600);
+            wr8(SELECTION_RAM, 0);
+            for i in 0..3 { wr8(SELECTION_RAM + 1 + i, 0); }
+            for slot in 0..6 { wr8(choice_header(slot, 0), 1); wr8(choice_header(slot, 1), 1); }
+            prepare_quote_window();
+            unsafe { create_cursor_sprites() };
+            wr16(NEW_KEYS, 0);
+            wr16(REPEATED_KEYS, 0);
+            scene.phase = 0x120;
+            scene
+        }
+        fn choice_header(slot: u32, action: u32) -> u32 { CHOICES + slot * 0xA8C + action * 0x384 + 0xA }
+
+        #[test]
+        fn showing_the_selection_prints_the_remaining_and_maximum_ep() {
+            let Some(_guard) = setup() else { return };
+            let mut scene = staged_selection(find_weapon(false));
+            scene.queued_ep = 20;
+            unsafe { show_equipment_selection(&mut scene) };
+            let shown = ep_window_snapshot();
+            assert_eq!((scene.phase, scene.help), (0x120, 1));
+            let reference = |remaining: i32, maximum: i32| {
+                prepare_quote_window();
+                unsafe {
+                    run_menu_script(0x0800_407C);
+                    show_action_equipment_info();
+                    run_menu_script(0x0800_405D);
+                    print_window_number_at(remaining, 3, 0, 10, 8, 3, 0);
+                    print_window_number_at(maximum, 3, 0, 10, 8, 7, 0);
+                    run_menu_script(0x0800_417D);
+                }
+                ep_window_snapshot()
+            };
+            assert!(shown == reference(480, 600), "remaining and maximum EP");
+            assert!(shown != reference(500, 600));
+        }
+        fn ep_window_snapshot() -> Vec<u8> {
+            let window = unsafe { get_window(8) } as u32;
+            (0..0x4D0).map(|i| rd8(window + i)).chain((0..0xC80).map(|i| rd8(QUOTE_GLYPH_TILES + i))).collect()
+        }
+
+        #[test]
+        fn accepting_an_item_goes_on_to_check_it() {
+            let Some(_guard) = setup() else { return };
+            let mut scene = staged_selection(find_weapon(false));
+            wr16(NEW_KEYS, 1);
+            for i in 0..0x18 { wr8(STAT_BUFFER + i, 0); }
+            unsafe { run_equipment_selection(&mut scene) };
+            assert_eq!(scene.phase, 0x130);
+            assert_ne!(rd16(STAT_BUFFER + 2) as u32 | rd32(STAT_BUFFER + 4), 0, "the chosen item's stats are built");
+        }
+
+        #[test]
+        fn left_and_right_move_the_equipment_cursor_and_restore_the_help_line() {
+            let Some(_guard) = setup() else { return };
+            let items = [find_weapon(false), find_weapon(true)];
+            // (repeated key, slot highlighted afterwards)
+            for (key, slot) in [(0u16, 0u8), (0x10, 1), (0x80, 1), (0x20, 2), (0x40, 2)] {
+                let mut scene = staged_selection(items[0]);
+                set_equipment(0, 0, 1, items[1]);
+                set_equipment(0, 0, 2, items[0]);
+                wr16(REPEATED_KEYS, key);
+                wr16(NEW_KEYS, 1);
+                scene.help = 0;
+                unsafe { run_equipment_selection(&mut scene) };
+                assert_eq!((rd8(SELECTION_RAM + 1), scene.help), (slot, (key != 0) as u8), "key {key:#x}");
+            }
+        }
+
+        #[test]
+        fn taking_an_action_back_closes_its_name_window() {
+            let Some(_guard) = setup() else { return };
+            let record = || {
+                let window = unsafe { get_window(4) } as u32;
+                (0..0x4D0).map(|i| rd8(window + i)).collect::<Vec<u8>>()
+            };
+            let staged = || {
+                let scene = staged_selection(find_weapon(false));
+                prepare_queued_windows();
+                unsafe { show_queued_equipment_name(0) };
+                scene
+            };
+            let _ = staged();
+            let open = record();
+            unsafe { close_queued_equipment_window(0) };
+            let closed = record();
+            assert!(open != closed);
+            let mut scene = staged();
+            wr8(SELECTION_RAM, 1);
+            wr16(NEW_KEYS, 2);
+            unsafe { run_equipment_selection(&mut scene) };
+            assert!(record() == closed);
+        }
+
+        #[test]
+        fn cancelling_the_first_action_leaves_the_scene() {
+            let Some(_guard) = setup() else { return };
+            for side in 0..2u32 {
+                let mut scene = staged_selection(find_weapon(false));
+                wr8(SCENE_SIDE, side as u8);
+                wr16(NEW_KEYS, 2);
+                wr8(SCENE_CANCELLED, 0);
+                wr32(GAME_MODE, 10);
+                unsafe { run_equipment_selection(&mut scene) };
+                assert_eq!((rd8(SCENE_CANCELLED), rd32(GAME_MODE), scene.phase), (1, 9, 0x120));
+            }
+        }
+
+        #[test]
+        fn cancelling_a_later_action_takes_the_earlier_one_back() {
+            let Some(_guard) = setup() else { return };
+            let item = find_weapon(false);
+            let mut scene = staged_selection(item);
+            let cost = rd16(EQUIPMENT_CATALOG + item * EQUIPMENT_RECORD_SIZE + 0x10) as i16;
+            wr8(SELECTION_RAM, 1);
+            wr16(NEW_KEYS, 2);
+            wr8(SCENE_CANCELLED, 0);
+            wr32(GAME_MODE, 10);
+            scene.queued_ep = 90;
+            unsafe { run_equipment_selection(&mut scene) };
+            assert_eq!((rd8(SELECTION_RAM), rd8(SCENE_CANCELLED), rd32(GAME_MODE)), (0, 0, 10));
+            assert!(cost > 0);
+            assert_eq!(scene.queued_ep, 90 - rd16(STAT_BUFFER + 0x10) as i16);
+        }
+
+        /// Runs the refusal check for the item in slot 0 after `arrange` has set up the battle.
+        fn refusal_with(item: u32, arrange: impl FnOnce(&mut Scene)) -> u32 {
+            let mut scene = staged_selection(item);
+            for i in 0..0x18 { wr8(STAT_BUFFER + i, rd8(EQUIPMENT_CATALOG + item * EQUIPMENT_RECORD_SIZE + i)); }
+            arrange(&mut scene);
+            unsafe { equipment_refusal(&scene) }
+        }
+        fn set_stats(flags: u16, attributes: u32) {
+            wr16(STAT_BUFFER + 2, flags);
+            wr32(STAT_BUFFER + 4, attributes);
+            wr16(STAT_BUFFER + 0x10, 10);
+        }
+
+        #[test]
+        fn deck_commands_and_rules_can_forbid_a_weapon() {
+            let Some(_guard) = setup() else { return };
+            let item = find_weapon(false);
+            // (command in force, rule bit, weapon attributes, message)
+            let cases: [(u8, u32, u32, u32); 14] = [
+                (0, 0, 0x10, 0), (16, 0, 0x10, 0x0800_421B), (16, 0, 0, 0), (17, 0, 0, 0x0800_4246), (17, 0, 0x10, 0),
+                (23, 0, 4, 0x0800_4279), (23, 0, 8, 0x0800_4279), (23, 0, 3, 0),
+                (0, 18, 0, 0x0800_4352), (0, 18, 0x10, 0), (0, 19, 0x10, 0x0800_4352), (0, 19, 0, 0),
+                (0, 20, 16, 0), (0, 22, 21, 0),
+            ];
+            for (command, rule, attributes, message) in cases {
+                for command_side in 0..2 {
+                    let got = refusal_with(item, |_| {
+                        set_stats(0, attributes);
+                        wr8(SIDE_COMMANDS + command_side, command);
+                        if rule != 0 { wr32(RULE_FLAGS, 1 << rule); }
+                    });
+                    assert_eq!(got, message, "command {command} rule {rule} attributes {attributes:#x}");
+                }
+            }
+        }
+
+        #[test]
+        fn rules_can_forbid_command_items_and_built_in_slots() {
+            let Some(_guard) = setup() else { return };
+            let item = find_weapon(false);
+            for (rule, kind, message) in [(20u32, 15u32, 0u32), (20, 16, 0x0800_4352), (20, 18, 0x0800_4352), (20, 19, 0),
+                                          (22, 21, 0x0800_4352), (22, 22, 0), (18, 1, 0), (19, 0x11, 0)] {
+                let got = refusal_with(item, |_| { set_stats(1, kind); wr32(RULE_FLAGS, 1 << rule); });
+                assert_eq!(got, message, "rule {rule} kind {kind}");
+            }
+            for (slot, message) in [(3u8, 0x0800_4352u32), (4, 0)] {
+                let got = refusal_with(item, |_| {
+                    set_stats(0, 0);
+                    wr8(SELECTION_RAM + 1, slot);
+                    wr32(RULE_FLAGS, 1 << 17);
+                });
+                assert_eq!(got, message, "slot {slot}");
+            }
+        }
+
+        #[test]
+        fn a_command_item_cannot_repeat_an_effect_that_is_still_running() {
+            let Some(_guard) = setup() else { return };
+            let item = find_weapon(false);
+            // (item attributes, effect kind flags, effect condition, message)
+            let cases: [(u32, u16, u32, u32); 11] = [
+                (20, 0, 0, 0), (20, 21, 0, 0x0800_42B0), (20, 28, 0, 0), (21, 28, 0, 0x0800_4306), (21, 21, 0, 0),
+                (0x4000_0001, 9, 0x4000_0000, 0x0800_42D5), (0x4000_0001, 9, 0, 0), (0x4000_0001, 0, 0x4000_0000, 0),
+                (1, 0x209, 0, 0x0800_4321), (1, 0x309, 0, 0), (1, 9, 0x4000_0000, 0),
+            ];
+            for (attributes, kind_flags, condition, message) in cases {
+                let got = refusal_with(item, |_| {
+                    set_stats(1, attributes);
+                    wr8(SELECTION_RAM + 1, 2);
+                    // the last effect slot, so the whole list is searched
+                    let effect = unit_addr(0, 0) + 0xE4 + 31 * 12;
+                    wr32(effect, condition);
+                    wr16(effect + 4, kind_flags);
+                });
+                assert_eq!(got, message, "attributes {attributes:#x} effect {kind_flags:#x} {condition:#x}");
+            }
+        }
+
+        #[test]
+        fn an_item_needs_enough_ep_and_something_to_aim_at() {
+            let Some(_guard) = setup() else { return };
+            let item = find_weapon(false);
+            for (ep, queued, message) in [(10i16, 0i16, 0u32), (9, 0, 0x0800_41F6), (30, 20, 0), (29, 20, 0x0800_41F6)] {
+                let got = refusal_with(item, |scene| {
+                    set_stats(0, 0);
+                    scene.queued_ep = queued;
+                    wr16(unit_addr(0, 0) + 8, ep as u16);
+                });
+                assert_eq!(got, message, "ep {ep} queued {queued}");
+            }
+            for (action, slot) in [(0u8, 0u8), (1, 3)] {
+                for (targets, message) in [(0u8, 0x0800_41C3u32), (2, 0)] {
+                    let got = refusal_with(item, |_| {
+                        set_stats(0, 0);
+                        wr8(SELECTION_RAM, action);
+                        wr8(SELECTION_RAM + 1 + action as u32, slot);
+                        wr8(choice_header(slot as u32, action as u32), targets);
+                    });
+                    assert_eq!(got, message, "action {action} slot {slot}");
+                }
+            }
+        }
+
+        #[test]
+        fn checking_the_choice_moves_on_or_returns_to_the_list() {
+            let Some(_guard) = setup() else { return };
+            for (ep, phase) in [(500u16, 0x140u16), (0, 0x120)] {
+                let mut scene = staged_selection(find_weapon(false));
+                set_stats(0, 0);
+                wr16(unit_addr(0, 0) + 8, ep);
+                scene.help = 1;
+                unsafe { check_equipment_choice(&mut scene) };
+                assert_eq!((scene.phase, scene.help), (phase, 0));
+            }
+        }
     }
 }

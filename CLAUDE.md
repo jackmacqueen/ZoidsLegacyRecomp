@@ -31,7 +31,8 @@ Mode 10 still idles in the host `RunGameStateMachine` ("not yet linked"); no thr
 - **Done (clean C + FFI tests, mutation-checked):** `StartBattleAnimation`, `LoadBattleAnimationResources`, `StartZoidEquipmentAnimation`, scanline window (`Update/Start/StartClosing/Stop/Reset/GetPhase`), battle target-selection icon create/destroy.
 - **Also done (clean C + tests, mutation-checked):** `ShowBattleActionEquipmentInfo`, `LoadBattleSceneZoidGraphics`, `LoadZoidBodyGraphics`, `CreateMirroredSpriteFromTable`, `LoadSceneBackgroundGraphics`, `SelectBattleEquipmentSlot`, `SelectBattleTargetChoice`, `ApplyBattleTargetOutcome`, `ShowBattlePilotActionQuote`, target area cursors, target preview number sprites, streak particle emitters/updater/loader, `UpdateBattleAnimationCamera`, `UpdateZoidEquipmentAnimation`, `CreateBattleAnimationGroup`, `UpdateBattleAnimationScript`, `UpdateBattleAnimation`, `RunBattleSceneAnimationUpdates` (task loops are only covered through their helpers), diagonal cloud sprite, Phalanx volley (not directly tested), selection cursors, `BuildBattleSelectedTargetList`.
 - **Also done:** `ResetBattleAnimation`, the animation starters (shared logic in `battle/battle_item_animation.h`), queued equipment name windows, background shake.
-- **Still to port:** `RunBattleScene`.
+- **`RunBattleScene` is being ported by phase group** into `battle/battle_scene_*.c` (shared `battle/battle_scene.h`, each group tested through `struct BattleScene`). Done: entry (0x00-0x20) and equipment selection (0x100-0x130), 7 of 28 phases. Work from the ROM disassembly; the m2c file is full of register pinning. Yields are no-ops outside a task, so keep waits separable from the decisions after them.
+- **Also required before mode 10 can run:** the attack effect callbacks in the table at `0x087A2D1C` (226 functions in 218 files, ~21.5k lines) are **not compiled**. A syntax-only probe found 49 files that look portable, 38 with casts/asm to fix, 131 that do not compile. The shield sprite callback `0x080DB965` (`update_battle_cyan_beam_scroll_effect.c`) is one of them.
 - Disassembling the real function from the ROM (`arm-none-eabi-objdump -D -b binary -marm -Mforce-thumb --adjust-vma=...`) has repeatedly caught m2c errors (jump tables, dropped call arguments); use it for anything that looks wrong. Pointer-typed struct fields in `battle_animation.h` are `u32`.
 - Mutation-check tests: tests that early-`return` when data is absent (e.g. no header of a given kind in the ROM) pass vacuously; patch ROM bytes with `wr16` and restore instead.
 
@@ -60,7 +61,7 @@ Run after every batch:
 cargo test
 ```
 - `.cargo/config.toml` sets `ZOIDS_STRICT_CALLBACKS = "1"` by default.
-- `build.rs` must pass `run_static_porting_checks()` with zero warnings, and all 273 tests (`ppu::tests::*`, `ffi::tests::*`, and `ffi::tests::battle_c::*`) must pass.
+- `build.rs` must pass `run_static_porting_checks()` with zero warnings, and all 292 tests (`ppu::tests::*`, `ffi::tests::*`, and `ffi::tests::battle_c::*`) must pass.
 - `ffi::tests::battle_c::*` (in `src/ffi.rs`) call the ported battle C directly through FFI by `func_08...` alias and poke/read GBA memory at its real fixed addresses (RAM, ROM, sprites). When you port a function, add tests there; a good check is to mutate the C and confirm a test fails (beware equivalent mutants). They `return` early if no ROM is loaded, so a missing `ZoidsLegacy.gba` makes them pass vacuously.
 - Known open question: `AddBattleEffect`'s slot scan can reach index 32 (one past `effects[]`) because it wraps only when `slot > 0x1F`; the C matches the m2c output but is untested for a full table.
 
