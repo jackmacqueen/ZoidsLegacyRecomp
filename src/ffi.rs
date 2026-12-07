@@ -7167,5 +7167,71 @@ mod tests {
             assert_eq!(unsafe { select_equipment_slot(0xFF) }, 1);
             assert_eq!(chosen_slot(0), 7);
         }
+
+        // ---- target choice cursor ----
+        unsafe extern "C" {
+            #[link_name = "func_080CBE8C"]
+            fn select_target_choice(side: u8, row_delta: i32, column_delta: i32);
+        }
+        /// Moves the cursor from `current` on `side` where only `valid` positions can be hit; returns the choice afterwards.
+        fn move_target(side: u8, current: u8, valid: &[u32], row: i32, column: i32) -> u8 {
+            for off in 0..CHOICES_SIZE { wr8(CHOICES + off, 0); }
+            wr8(SELECTION, 1);
+            wr8(SELECTION + 1 + 1, 2); // second action uses equipment slot 2
+            wr8(SELECTION + 4, 0x77); // first action's choice must not be touched
+            wr8(SELECTION + 4 + 1, current);
+            for choice in valid { wr16(choice_addr(2, 1, *choice) + 4 + side as u32 * 0x48 + 5 * 0xC, 1); }
+            unsafe { select_target_choice(side, row, column) };
+            assert_eq!(rd8(SELECTION + 4), 0x77);
+            rd8(SELECTION + 4 + 1)
+        }
+
+        #[test]
+        fn the_starting_target_scans_each_row_from_its_last_column() {
+            let Some(_guard) = setup() else { return };
+            for (valid, expected) in [
+                (&[0u32, 1, 2, 3, 4, 5][..], 2u8), (&[0, 1, 3], 1), (&[0, 4], 0), (&[3, 4, 5], 5), (&[3, 4], 4), (&[3], 3), (&[], 9),
+            ] {
+                for side in [0u8, 1] {
+                    assert_eq!(move_target(side, 9, valid, 0, 0), expected, "side {side} valid {valid:?}");
+                }
+            }
+        }
+
+        #[test]
+        fn changing_row_keeps_the_column_when_it_can() {
+            let Some(_guard) = setup() else { return };
+            // (current, valid, row delta, expected)
+            let cases: [(u8, &[u32], i32, u8); 16] = [
+                (4, &[0, 1, 2], 1, 1), (5, &[0, 2], 1, 2), (3, &[0, 2], 1, 0),
+                (4, &[0, 2], 1, 0), (5, &[0, 1], 1, 1), (3, &[1, 2], 1, 1),
+                (1, &[0, 4], 1, 1), (3, &[4, 5], 1, 3),
+                (0, &[3, 4], -1, 3), (1, &[4, 5], -1, 4), (0, &[4, 5], -1, 4), (1, &[3, 5], -1, 3),
+                (2, &[3, 4], -1, 4), (2, &[3, 5], -1, 5), (3, &[0, 4, 5], -1, 3), (0, &[1, 2], -1, 0),
+            ];
+            for (current, valid, row, expected) in cases {
+                assert_eq!(move_target(0, current, valid, row, 0), expected, "from {current} row {row} valid {valid:?}");
+            }
+            assert_eq!(move_target(0, 2, &[0, 1], 1, 0), 2, "the last column of the first row is already on top");
+            assert_eq!(move_target(0, 4, &[1], 0x01, 0), 1);
+            assert_eq!(move_target(0, 1, &[4], 0xFF, 0), 4, "an 0xFF byte means -1");
+        }
+
+        #[test]
+        fn changing_column_searches_the_row_and_then_the_other_row() {
+            let Some(_guard) = setup() else { return };
+            // a delta of +1 walks to lower columns, -1 to higher ones
+            let cases: [(u8, &[u32], i32, u8); 16] = [
+                (2, &[0, 1], 1, 1), (2, &[0], 1, 0), (5, &[3, 4], 1, 4), (5, &[3], 1, 3),
+                (1, &[3, 5], 1, 3), (2, &[3, 4], 1, 4), (5, &[0, 1], 1, 1), (0, &[1, 2, 4], 1, 0),
+                (0, &[1, 2], -1, 1), (0, &[2], -1, 2), (3, &[4, 5], -1, 4), (1, &[2], -1, 2),
+                (0, &[4], -1, 4), (3, &[2], -1, 2), (2, &[0, 1, 3, 4, 5], -1, 2), (1, &[0, 3, 4], -1, 1),
+            ];
+            for (current, valid, column, expected) in cases {
+                assert_eq!(move_target(1, current, valid, 0, column), expected, "from {current} column {column} valid {valid:?}");
+            }
+            assert_eq!(move_target(0, 0, &[1], 0, 0xFF), 1, "an 0xFF byte means -1");
+            assert_eq!(move_target(0, 2, &[0, 1], 0, 2), 2, "other deltas do nothing");
+        }
     }
 }
