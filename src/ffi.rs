@@ -9357,7 +9357,7 @@ mod tests {
             }
             restore_memory(&vec![0u8; capture_memory().len()]);
             assert!(failures.is_empty(), "{} differ:\n{}", failures.len(), failures.join("\n"));
-            assert_eq!(compared.len(), 118, "functions compared");
+            assert_eq!(compared.len(), 140, "functions compared");
             assert!(frames > 2000, "only {frames} frames compared");
         }
 
@@ -9377,6 +9377,16 @@ mod tests {
                 fn offscreen_trail(sprite: u32);
                 #[link_name = "func_080D3F6C"]
                 fn targeted_trail(sprite: u32);
+                #[link_name = "func_080D624C"]
+                fn accelerating_missile(sprite: u32);
+                #[link_name = "func_080D63D0"]
+                fn level_missile(sprite: u32);
+                #[link_name = "func_080D6BDC"]
+                fn accelerating_rising_missile(sprite: u32);
+                #[link_name = "func_080D6D84"]
+                fn rising_missile(sprite: u32);
+                #[link_name = "func_080D6E6C"]
+                fn falling_missile(sprite: u32);
                 #[link_name = "func_080D2754"]
                 fn sprite_at(sprite: u32, x: i32, y: i32) -> u32;
                 #[link_name = "func_080D2660"]
@@ -9512,6 +9522,40 @@ mod tests {
                 }
             }
             assert!(stopped >= 16, "only {stopped} trails stopped");
+            // missiles: each updater in both directions, near every limit it stops at
+            let mut stopped = 0;
+            for (address, update) in [(0x080D_624Cu32, accelerating_missile as unsafe extern "C" fn(u32)),
+                                      (0x080D_63D0, level_missile), (0x080D_6BDC, accelerating_rising_missile),
+                                      (0x080D_6D84, rising_missile), (0x080D_6E6C, falling_missile)] {
+                let accelerating = address == 0x080D_624C || address == 0x080D_6BDC;
+                for flags in [0u32, 0x8000] {
+                    for (x, y, target) in [(120u32, 80u32, 0u32), (200, 80, 90), (40, 80, 150), (15, 8, 0), (16, 9, 0),
+                                           (223, 112, 0), (224, 104, 0), (120, 0xFFF0, 0), (0, 103, 0), (240, 96, 0),
+                                           (1, 1, 0), (239, 0, 0)] {
+                        let group = stage_effect_group(40, 0, 0);
+                        let missile = unsafe { angled_sprite(group, 0, 0, x, y, 0, 0, 0, 0) };
+                        wr32(missile, (rd32(missile) & !0x8000) | flags);
+                        wr16(missile + 4, x as u16);
+                        wr16(missile + 6, y as u16);
+                        wr32(missile + 0x28, group);
+                        wr32(missile + 0x2C, 0);
+                        wr32(missile + 0x30, if accelerating { 0 } else { target });
+                        wr32(missile + 0x34, 0);
+                        let start = capture_memory();
+                        let mut images = [start.clone(), start];
+                        for frame in 0..60u32 {
+                            let difference = lockstep(&mut images, frame, &|| unsafe { update(missile) },
+                                                      &|| { run_rom(address, &[missile]); });
+                            assert_eq!(difference, None, "missile {address:#x} flags {flags:#x} {x},{y} target {target} frame {frame}");
+                            if rd32(missile) & 0x2_0000 != 0 {
+                                stopped += 1;
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+            assert!(stopped >= 60, "only {stopped} missiles stopped");
             // the arrival test, around the exact position on each side
             for flags in [0u32, 0x8000] {
                 for x in [59u32, 60, 61, 179, 180, 181] {
