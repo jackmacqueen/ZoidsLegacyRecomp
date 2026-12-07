@@ -63,6 +63,7 @@ const DECOMP_M1_SOURCES: &[&str] = &[
     "battle/no_op_battle_target_selection_icon_update.c",
     "battle/destroy_battle_target_selection_icons.c",
     "battle/start_battle_animation.c",
+    "battle/apply_battle_target_outcome.c",
     "battle/select_battle_target_choice.c",
     "battle/select_battle_equipment_slot.c",
     "graphics/load_scene_background_graphics.c",

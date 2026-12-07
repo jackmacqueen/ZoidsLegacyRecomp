@@ -7233,5 +7233,277 @@ mod tests {
             assert_eq!(move_target(0, 0, &[1], 0, 0xFF), 1, "an 0xFF byte means -1");
             assert_eq!(move_target(0, 2, &[0, 1], 0, 2), 2, "other deltas do nothing");
         }
+
+        // ---- applying a target outcome ----
+        unsafe extern "C" {
+            #[link_name = "func_080E9DCC"]
+            fn apply_target_outcome(side: i32, unit: i32, action: i32);
+            #[link_name = "func_080E5538"]
+            fn load_zoid_base_stats(unit: usize);
+            #[link_name = "func_080E8B08"]
+            fn recalculate_unit_stats(side: i32, unit: i32);
+        }
+        const QUEUE_UNIT: u32 = BATTLE_STATE + 0x7C28 + 0x1218 + 3 * 0x304;
+        const STORY_SCENE: u32 = 0x0203_055C + 5;
+        const STORY_TAKEN: u32 = BATTLE_STATE + 0xA078;
+        const STORY_TO_RIVAL: u32 = BATTLE_STATE + 0xA07A;
+
+        /// A zoid whose maximum HP is high enough that recalculating stats leaves the test's HP alone.
+        fn sturdy_zoid() -> u8 {
+            let probe = unit_addr(1, 3);
+            let found = (1..150u8).find(|&zoid| {
+                reset_unit(1, 3);
+                wr8(probe, zoid);
+                unsafe { load_zoid_base_stats(probe as usize) };
+                rd16(probe + 0x3A) >= 900 && rd16(probe + 0x3E) >= 100
+            }).expect("a sturdy zoid");
+            reset_unit(1, 3);
+            found
+        }
+        struct Hit { result: u8, flags: u16, damage: i16, direct: i16 }
+
+        /// Actor side 0 unit 0 fires equipment slot 2 as action 1 at side 1 unit 3.
+        fn stage_outcome(hit: &Hit) {
+            weapon_unit(0);
+            set_equipment(0, 0, 2, plain_weapon());
+            reset_unit(1, 3);
+            for off in 0..CHOICES_SIZE { wr8(CHOICES + off, 0); }
+            wr8(BATTLE_STATE + 0x27A4, 0);
+            wr8(BATTLE_STATE + 0x27A5, 0);
+            wr8(SELECTION, 1);
+            wr8(SELECTION + 1 + 1, 2);
+            wr8(SELECTION + 4 + 1, 3);
+            wr8(SELECTION + 7 + 12 + 6 + 3, hit.result);
+            wr16(action_addr(2, 1), hit.flags);
+            let preview = choice_addr(2, 1, 3) + 4 + 0x48 + 3 * 0xC;
+            wr16(preview + 4, hit.damage as u16);
+            wr16(preview + 8, hit.direct as u16);
+            wr16(QUEUE_UNIT, 0);
+            wr16(QUEUE_UNIT + 2, 7);
+            let target = unit_addr(1, 3);
+            wr8(target, sturdy_zoid());
+            wr16(target + 6, 500);
+            wr16(target + 8, 40);
+            wr16(target + 0x3C, 150);
+            wr8(target + 0x70, 1);
+            wr8(target + 0x70 + 0x30, 99); // a high pilot level, so recalculating keeps the zoid's full stats
+            for slot in 0..8 { wr16(target + 0x52 + slot * 4, 100 + slot as u16); }
+            wr8(STORY_SCENE, 0);
+            wr16(STORY_TAKEN, 0);
+            wr16(STORY_TO_RIVAL, 0);
+        }
+        fn resolve_target() { unsafe { apply_target_outcome(1, 3, 1) } }
+        fn target_hp() -> u16 { rd16(unit_addr(1, 3) + 6) }
+        fn queue_flags() -> u16 { rd16(QUEUE_UNIT) }
+        fn effect_of_kind(kind: u16) -> Option<i16> { (0..32).find(|&i| kind_flags(1, 3, i) & 0x7F == kind).map(|i| effect_value(1, 3, i)) }
+        fn plain_hit(result: u8) -> Hit { Hit { result, flags: 0, damage: 100, direct: 200 } }
+
+        #[test]
+        fn misses_blocks_and_decoys_only_mark_the_results_screen() {
+            let Some(_guard) = setup() else { return };
+            for (result, flags, expected) in [(1u8, 0u16, 1 | 2), (1, 1, 1 | 4), (5, 0, 1 | 0x10 | 2), (0, 0, 1), (6, 0, 1)] {
+                stage_outcome(&Hit { result, flags, damage: 100, direct: 200 });
+                resolve_target();
+                assert_eq!(queue_flags(), expected, "result {result} action flags {flags}");
+                assert_eq!((target_hp(), rd16(unit_addr(1, 3) + 8)), (500, 40));
+                assert_eq!(effect_of_kind(0x23), None);
+            }
+            stage_outcome(&plain_hit(2));
+            resolve_target();
+            assert_eq!(queue_flags(), 1 | 2);
+            assert_eq!((target_hp(), rd16(unit_addr(1, 3) + 8)), (500, 38), "a blocked shot costs the target 2 EP");
+            assert!(effect_of_kind(0x23).is_some());
+        }
+
+        #[test]
+        fn hits_use_the_hit_or_direct_damage_and_total_it_for_the_results() {
+            let Some(_guard) = setup() else { return };
+            for (result, hp, total) in [(3u8, 400u16, 107u16), (4, 300, 207)] {
+                stage_outcome(&plain_hit(result));
+                resolve_target();
+                assert_eq!((target_hp(), rd16(QUEUE_UNIT + 2)), (hp, total), "result {result}");
+                assert_eq!(queue_flags(), 1 | 8 | 2);
+                assert_eq!(effect_of_kind(24), None);
+            }
+        }
+
+        #[test]
+        fn damage_reaching_the_control_point_freezes_unless_resisted() {
+            let Some(_guard) = setup() else { return };
+            for (damage, result, frozen) in [(150i16, 3u8, true), (149, 3, false), (151, 3 | 0x40, false), (200, 3, true)] {
+                stage_outcome(&Hit { result, flags: 0, damage, direct: 0 });
+                resolve_target();
+                assert_eq!(effect_of_kind(25).is_some(), frozen, "damage {damage} result {result:#x}");
+                assert_eq!(target_hp(), 500 - damage as u16);
+            }
+        }
+
+        #[test]
+        fn lethal_damage_destroys_the_unit_except_in_story_battles() {
+            let Some(_guard) = setup() else { return };
+            let kill = |scene: u8, pilot: u8, damage: i16| {
+                stage_outcome(&Hit { result: 3, flags: 0, damage, direct: 0 });
+                wr8(STORY_SCENE, scene);
+                wr8(unit_addr(1, 3) + 0x70, pilot);
+                resolve_target();
+                target_hp()
+            };
+            assert_eq!(kill(0, 1, 500), 0, "damage equal to HP is lethal");
+            assert_eq!(kill(0, 1, 900), 0);
+            for (scene, pilots) in [(1u8, &[0x36u8, 0x37][..]), (4, &[0x34, 0x5E]), (5, &[0x34, 0x5E]), (8, &[0x1E, 0x5F, 0x3B]), (10, &[0x34, 0x5E])] {
+                for pilot in [0x1Eu8, 0x34, 0x36, 0x37, 0x3B, 0x5E, 0x5F, 1] {
+                    assert_eq!(kill(scene, pilot, 600), pilots.contains(&pilot) as u16, "scene {scene} pilot {pilot:#x}");
+                }
+            }
+            for scene in [2u8, 3, 6, 7, 9, 11] {
+                assert_eq!(kill(scene, 0x34, 600), 0, "scene {scene}");
+            }
+        }
+
+        #[test]
+        fn story_battles_total_the_damage_to_and_from_particular_pilots() {
+            let Some(_guard) = setup() else { return };
+            let run = |scene: u8, actor: u8, target: u8| {
+                stage_outcome(&plain_hit(3));
+                wr8(STORY_SCENE, scene);
+                wr8(unit_addr(0, 0) + 0x70, actor);
+                wr8(unit_addr(1, 3) + 0x70, target);
+                wr16(STORY_TAKEN, 5);
+                wr16(STORY_TO_RIVAL, 9);
+                resolve_target();
+                (rd16(STORY_TAKEN), rd16(STORY_TO_RIVAL))
+            };
+            for scene in [7u8, 8] {
+                assert_eq!(run(scene, 1, 0x1E), (105, 9));
+                assert_eq!(run(scene, 1, 0x5F), (105, 9));
+                assert_eq!(run(scene, 0x1E, 0x22), (5, 109));
+                assert_eq!(run(scene, 0x5F, 0x22), (5, 109));
+                assert_eq!(run(scene, 0x1E, 0x23), (5, 9));
+                assert_eq!(run(scene, 1, 0x22), (5, 9));
+            }
+            assert_eq!(run(6, 0x1E, 0x1E), (5, 9));
+            assert_eq!(run(9, 0x1E, 0x22), (5, 9));
+        }
+
+        #[test]
+        fn an_energy_shield_takes_the_direct_damage_instead_of_the_unit() {
+            let Some(_guard) = setup() else { return };
+            for (strength, left) in [(300i16, Some(100i16)), (201, Some(1)), (200, None), (50, None)] {
+                stage_outcome(&plain_hit(3));
+                set_effect(1, 3, 0, 21, strength);
+                resolve_target();
+                assert_eq!(effect_of_kind(21), left, "shield {strength}");
+                assert_eq!((target_hp(), rd16(QUEUE_UNIT + 2), queue_flags()), (500, 7, 1 | 8 | 2), "shield {strength}");
+            }
+            stage_outcome(&Hit { result: 3, flags: 0x100, damage: 100, direct: 200 });
+            set_effect(1, 3, 0, 21, 300);
+            resolve_target();
+            assert_eq!(target_hp(), 400, "some attacks ignore the shield");
+            assert_eq!(effect_of_kind(21), Some(300));
+        }
+
+        #[test]
+        fn outcome_flags_destroy_equipment_and_lower_defense() {
+            let Some(_guard) = setup() else { return };
+            let items = |n: u32| rd16(unit_addr(1, 3) + 0x52 + n * 4);
+            stage_outcome(&plain_hit(3 | 0x80));
+            resolve_target();
+            assert_eq!((0..4).map(items).collect::<Vec<_>>(), [0, 0, 0, 0], "the four weapon slots are emptied");
+            assert_eq!(queue_flags(), 1 | 8 | 2 | 0x20);
+            assert_eq!(effect_of_kind(9), None);
+            stage_outcome(&plain_hit(3 | 0x20));
+            resolve_target();
+            assert_eq!(effect_of_kind(9), Some(-10));
+            assert_eq!(items(0), 100);
+            assert_eq!(queue_flags(), 1 | 8 | 2);
+        }
+
+        #[test]
+        fn damage_exactly_equal_to_hp_is_a_kill_not_a_freeze() {
+            let Some(_guard) = setup() else { return };
+            stage_outcome(&Hit { result: 3, flags: 0, damage: 500, direct: 0 });
+            resolve_target();
+            assert_eq!((target_hp(), effect_of_kind(25)), (0, None));
+            stage_outcome(&Hit { result: 3, flags: 0, damage: 500, direct: 0 });
+            wr8(STORY_SCENE, 1);
+            wr8(unit_addr(1, 3) + 0x70, 0x36);
+            resolve_target();
+            assert_eq!(target_hp(), 1);
+        }
+
+        #[test]
+        fn a_frozen_target_loses_its_turn() {
+            let Some(_guard) = setup() else { return };
+            for (damage, kept) in [(200i16, false), (100, true)] {
+                stage_outcome(&Hit { result: 3, flags: 0, damage, direct: 0 });
+                for i in 0..72 { wr8(TURN_ORDER_ENTRIES + i, 0xFF); }
+                wr8(TURN_ORDER_ENTRIES, 1);
+                wr8(TURN_ORDER_ENTRIES + 1, 3);
+                resolve_target();
+                assert_eq!(rd8(TURN_ORDER_ENTRIES + 1) == 3, kept, "damage {damage}");
+            }
+        }
+
+        #[test]
+        fn damage_removes_the_effects_that_last_until_this_action() {
+            let Some(_guard) = setup() else { return };
+            // removal masks are banked by action number; this is action 1
+            let mask = 0x0203_ED28 + 2 * 48 + 24 + 3 * 4;
+            for (bits, left) in [(1u32, None), (2, Some(5i16))] {
+                stage_outcome(&plain_hit(3));
+                set_effect(1, 3, 0, 0x2000 | 9, 5);
+                wr32(mask, bits);
+                resolve_target();
+                wr32(mask, 0);
+                assert_eq!(effect_of_kind(9), left, "mask {bits}");
+            }
+        }
+
+        #[test]
+        fn a_command_on_the_actor_itself_remembers_its_equipment_slot() {
+            let Some(_guard) = setup() else { return };
+            let command = (1..700u32).find(|&i| catalog_flags(i) & 1 != 0 && catalog_attributes(i) & 0xFF == 1).expect("defense command");
+            for (on_self, slot_nibble) in [(true, 2u16), (false, 0xF)] {
+                stage_outcome(&Hit { result: 3, flags: 1, damage: 0, direct: 0 });
+                let (actor_side, actor_unit) = if on_self { (1u8, 3u8) } else { (0, 0) };
+                wr8(BATTLE_STATE + 0x27A4, actor_side);
+                wr8(BATTLE_STATE + 0x27A5, actor_unit);
+                set_equipment(actor_side as u32, actor_unit as u32, 2, command);
+                resolve_target();
+                let effect = (0..32).find(|&i| kind_flags(1, 3, i) & 0x7F == 9).expect("defense effect");
+                assert_eq!((kind_flags(1, 3, effect) >> 8) & 0xF, slot_nibble, "on self {on_self}");
+                // the target's stats were recalculated afterwards
+                assert!(rd16(unit_addr(1, 3) + 0x3A) > 0, "maximum HP is filled in");
+            }
+        }
+
+        #[test]
+        fn stats_can_be_recalculated_while_the_pilot_is_disabled() {
+            let Some(_guard) = setup() else { return };
+            for aux_active in [false, true] {
+                stage_outcome(&plain_hit(1));
+                set_effect(1, 3, 0, 24, 0);
+                if aux_active { set_effect(1, 3, 1, 23, 0); }
+                unsafe { recalculate_unit_stats(1, 3) };
+                assert_eq!(target_hp(), 500);
+            }
+        }
+
+        #[test]
+        fn command_hits_deal_no_damage_and_may_disable_the_pilot() {
+            let Some(_guard) = setup() else { return };
+            let weapon = plain_weapon();
+            let record = EQUIPMENT_CATALOG + weapon * EQUIPMENT_RECORD_SIZE + 4;
+            let original = rd32(record);
+            for (disabling, result, expected) in [(false, 3u8, false), (true, 3, true), (true, 3 | 0x40, false)] {
+                wr32(record, if disabling { original | 0x8000_0000 } else { original });
+                stage_outcome(&Hit { result: result | 0xA0, flags: 1, damage: 100, direct: 200 });
+                resolve_target();
+                wr32(record, original);
+                assert_eq!(effect_of_kind(24).is_some(), expected, "disabling {disabling} result {result:#x}");
+                assert_eq!((target_hp(), queue_flags()), (500, 1 | 8 | 4));
+                assert_eq!((effect_of_kind(9), rd16(unit_addr(1, 3) + 0x52)), (None, 100), "weapon-only after-effects are skipped");
+            }
+        }
     }
 }
