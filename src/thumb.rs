@@ -71,16 +71,25 @@ fn read32(a: u32) -> u32 {
     unsafe { std::ptr::read_volatile(a as usize as *const u32) }
 }
 fn write8(a: u32, v: u32) {
+    if a < BIOS_END {
+        return; // the BIOS ignores writes
+    }
     check(a, 1);
     assert!(a >> 24 != 8, "thumb: write to ROM {a:#010x}");
     unsafe { std::ptr::write_volatile(a as usize as *mut u8, v as u8) }
 }
 fn write16(a: u32, v: u32) {
+    if a < BIOS_END {
+        return; // the BIOS ignores writes
+    }
     check(a, 2);
     assert!(a >> 24 != 8, "thumb: write to ROM {a:#010x}");
     unsafe { std::ptr::write_volatile(a as usize as *mut u16, v as u16) }
 }
 fn write32(a: u32, v: u32) {
+    if a < BIOS_END {
+        return; // the BIOS ignores writes
+    }
     check(a, 4);
     assert!(a >> 24 != 8, "thumb: write to ROM {a:#010x}");
     unsafe { std::ptr::write_volatile(a as usize as *mut u32, v) }

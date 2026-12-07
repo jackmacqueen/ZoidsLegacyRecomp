@@ -75,6 +75,8 @@ const DECOMP_M1_SOURCES: &[&str] = &[
     "battle/create_battle_animation_sprite.c",
     "battle/play_battle_animation_sound.c",
     "battle/create_battle_angled_projectile_sprite.c",
+    "battle/update_battle_smoke_trail_impact_return_effect.c",
+    "battle/update_battle_smoke_trail_impact_debris_return_effect.c",
     "battle/update_battle_thin_beam_burst_impact_effect.c",
     "battle/initialize_battle_thin_beam_burst_impact_effect.c",
     "battle/update_battle_rotating_triangle_charge_thin_beam_effect.c",

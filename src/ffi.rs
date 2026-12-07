@@ -9303,8 +9303,10 @@ mod tests {
                     if c_init.is_some() { compared.insert(init); }
                     let Some(f) = c_update else { continue };
                     let mut before_last = Vec::new();
+                    let mut probes = 0;
                     for frame in 0..300u32 {
                         before_last.clone_from(&images[1]);
+                        let state = rd32(group + 0x8C);
                         // as in a game update: drop dead sprites from the group, run it, then the sprites
                         let difference = lockstep(&mut images, kind * 1000 + frame, &|| unsafe {
                             update_sprite_groups();
@@ -9321,33 +9323,35 @@ mod tests {
                         }
                         compared.insert(update);
                         frames += 1;
+                        // Playback rarely leaves a late slot as the last one in use, so
+                        // where the effect moves on, replay that frame with each slot
+                        // occupied in turn: this checks which slots it waits for.
+                        let moved_on = rd32(group) & 1 == 0 || rd32(group + 0x8C) != state;
+                        if moved_on && side == 0 && variation == 0 && probes < 16 {
+                            probes += 1;
+                            restore_memory(&before_last);
+                            unsafe { update_sprite_groups() };
+                            let waiting = capture_memory();
+                            for slot in 0..32u32 {
+                                restore_memory(&waiting);
+                                if rd32(group + 0x0C + slot * 4) != 0 {
+                                    continue;
+                                }
+                                wr32(group + 0x0C + slot * 4, 0x0203_FF00);
+                                let occupied = capture_memory();
+                                let mut probe = [occupied.clone(), occupied];
+                                let difference = lockstep(&mut probe, 1, &|| unsafe { f(group as u64) },
+                                                          &|| { run_rom(update, &[group]); });
+                                if let Some(d) = difference {
+                                    failures.push(format!("kind {kind} leaving state {state} with slot {slot} in use: {d}"));
+                                    break;
+                                }
+                            }
+                            restore_memory(&images[1]);
+                        }
                         if rd32(group) & 1 == 0 {
                             break;
                         }
-                    }
-                    // Playback rarely leaves a late slot as the last one in use, so
-                    // replay the final frame with each slot occupied in turn: this
-                    // checks how many slots the effect waits for before ending.
-                    if rd32(group) & 1 == 0 && side == 0 && variation == 0 {
-                        restore_memory(&before_last);
-                        unsafe { update_sprite_groups() };
-                        let finishing = capture_memory();
-                        for slot in 0..32u32 {
-                            restore_memory(&finishing);
-                            if rd32(group + 0x0C + slot * 4) != 0 {
-                                continue;
-                            }
-                            wr32(group + 0x0C + slot * 4, 0x0203_FF00);
-                            let occupied = capture_memory();
-                            let mut probe = [occupied.clone(), occupied];
-                            let difference = lockstep(&mut probe, 1, &|| unsafe { f(group as u64) },
-                                                      &|| { run_rom(update, &[group]); });
-                            if let Some(d) = difference {
-                                failures.push(format!("kind {kind} finishing with slot {slot} in use: {d}"));
-                                break;
-                            }
-                        }
-                        restore_memory(&images[1]);
                     }
                     if rd32(group) & 1 != 0 {
                         // every state of the effect has to have been compared
@@ -9357,7 +9361,7 @@ mod tests {
             }
             restore_memory(&vec![0u8; capture_memory().len()]);
             assert!(failures.is_empty(), "{} differ:\n{}", failures.len(), failures.join("\n"));
-            assert_eq!(compared.len(), 155, "functions compared");
+            assert_eq!(compared.len(), 157, "functions compared");
             assert!(frames > 2000, "only {frames} frames compared");
         }
 
@@ -9403,8 +9407,6 @@ mod tests {
                 fn transform_vector(matrix: u32, input: u32, out: u32);
                 #[link_name = "func_080DD298"]
                 fn thin_beam(group: u32);
-                #[link_name = "func_080DD7DC"]
-                fn burst_impact(group: u32);
                 #[link_name = "func_080D2754"]
                 fn sprite_at(sprite: u32, x: i32, y: i32) -> u32;
                 #[link_name = "func_080D2660"]
@@ -9656,18 +9658,6 @@ mod tests {
                         assert_eq!(difference, None, "spark: side {side} saved {saved_x:#x},{saved_y:#x} tick {tick}");
                     }
                 }
-            }
-            // the burst impact waits for its first eleven slots before the bursts start
-            for slot in 1..13u32 {
-                let group = stage_effect_group(110, 0, 0);
-                let fragment = unsafe { angled_sprite(group, 1, 0, 100, 80, 0, 0, 0, 0) };
-                wr32(group + 0x0C + slot * 4, fragment);
-                wr32(group + 0x8C, 3);
-                let start = capture_memory();
-                let mut images = [start.clone(), start];
-                let difference = lockstep(&mut images, slot, &|| unsafe { burst_impact(group) },
-                                          &|| { run_rom(0x080D_D7DC, &[group]); });
-                assert_eq!(difference, None, "burst impact waiting on slot {slot}");
             }
             for slot in [0u32, 3, 7, 0x103] {
                 stage_effect_group(1, 0, 0);
