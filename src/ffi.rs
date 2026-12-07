@@ -9357,7 +9357,7 @@ mod tests {
             }
             restore_memory(&vec![0u8; capture_memory().len()]);
             assert!(failures.is_empty(), "{} differ:\n{}", failures.len(), failures.join("\n"));
-            assert_eq!(compared.len(), 151, "functions compared");
+            assert_eq!(compared.len(), 153, "functions compared");
             assert!(frames > 2000, "only {frames} frames compared");
         }
 
@@ -9397,6 +9397,12 @@ mod tests {
                 fn level_orb(sprite: u32);
                 #[link_name = "func_080D98C0"]
                 fn targeted_level_orb(sprite: u32);
+                #[link_name = "func_0809378C"]
+                fn rotation_matrix(angles: u32, out: u32);
+                #[link_name = "func_08093678"]
+                fn transform_vector(matrix: u32, input: u32, out: u32);
+                #[link_name = "func_080DD298"]
+                fn thin_beam(group: u32);
                 #[link_name = "func_080D2754"]
                 fn sprite_at(sprite: u32, x: i32, y: i32) -> u32;
                 #[link_name = "func_080D2660"]
@@ -9608,6 +9614,44 @@ mod tests {
                         wr16(0x0203_FF06, y as u16);
                         assert_eq!(unsafe { sprite_at(0x0203_FF00, 60, 80) }, run_rom(0x080D_2754, &[0x0203_FF00, 60, 80]),
                                    "at position: flags {flags:#x} {x},{y}");
+                    }
+                }
+            }
+            // the rotation matrix and vector transform the charge windows are built from
+            const ANGLES: u32 = 0x0203_FF00;
+            const MATRIX: u32 = 0x0203_FF10;
+            const CORNER: u32 = 0x087A_2B04;
+            const OUT: u32 = 0x0203_FF40;
+            for step in 0..400u32 {
+                for (i, value) in [step * 7, step.wrapping_mul(37) + 3, step.wrapping_mul(129) + 0xFF00].into_iter().enumerate() {
+                    wr16(ANGLES + i as u32 * 2, value as u16);
+                }
+                let matrix = |out: u32| (0..9).map(|i| rd16(out + i * 2)).collect::<Vec<_>>();
+                unsafe { rotation_matrix(ANGLES, MATRIX) };
+                let ours = matrix(MATRIX);
+                run_rom(0x0809_378C, &[ANGLES, MATRIX]);
+                assert_eq!(ours, matrix(MATRIX), "rotation matrix at step {step}");
+                unsafe { transform_vector(MATRIX, CORNER, OUT) };
+                let ours = (rd16(OUT), rd16(OUT + 2), rd16(OUT + 4));
+                run_rom(0x0809_3678, &[MATRIX, CORNER, OUT]);
+                assert_eq!(ours, (rd16(OUT), rd16(OUT + 2), rd16(OUT + 4)), "transform at step {step}");
+            }
+            // beam sparks stay on the muzzle when the background scrolls after firing
+            for side in 0..2u32 {
+                for (saved_x, saved_y) in [(0u32, 0u32), (0x4321, 0x2345), (0xFFFF_C100, 0xFFFF_E200)] {
+                    for tick in [0u32, 4, 8] {
+                        let group = stage_effect_group(109, side, 0);
+                        let beam = unsafe { angled_sprite(group, 1, 0, 100, 80, 0, 0, 0, 0) };
+                        wr32(group + 0x10, beam);
+                        wr32(group + 0x8C, 6);
+                        wr32(group + 0x90, tick);
+                        wr32(group + 0x94, saved_x);
+                        wr32(group + 0x98, saved_y);
+                        let start = capture_memory();
+                        let mut images = [start.clone(), start];
+                        let difference = lockstep(&mut images, tick + 1, &|| unsafe { thin_beam(group) },
+                                                  &|| { run_rom(0x080D_D298, &[group]); });
+                        assert_eq!(difference, None, "spark: side {side} saved {saved_x:#x},{saved_y:#x} tick {tick}");
                     }
                 }
             }
