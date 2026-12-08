@@ -525,6 +525,77 @@ mod tests {
     }
 
     #[test]
+    fn headless_battle_command_list_loads_its_button_hints() {
+        let _guard = ENGINE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        init_at_idle();
+        if !is_rom_loaded() {
+            return;
+        }
+        unsafe {
+            initialize_new_game_player_state();
+            let z_slot = add_player_zoid_with_pilot(1, 0, 1);
+            assign_zoid_to_player_team(0, z_slot);
+            set_ewram_u8(0x0203_0664, 1);
+            set_ewram_u32(0x0203_0558, 0xFF00);
+            set_ewram_u32(0x0202_1690, 9);
+        }
+        tick_idle(5);
+        unsafe {
+            set_ewram_u8(0x0203_0664, 2);
+            set_ewram_u32(0x0203_0558, 0);
+        }
+        // through the opening menus to the round's "Start a Combat / Commands" choice
+        for _ in 0..200 {
+            if ewram_u32(0x0203_0558) == 0x1030 {
+                break;
+            }
+            pulse_key(KEY_A, 2, 6);
+        }
+        assert_eq!(ewram_u32(0x0203_0558), 0x1030, "expected the round command menu");
+        tick_idle(30);
+
+        // The two button hint sprites at the bottom right use these tiles. Leave junk there,
+        // as a pilot portrait would, and check the command list replaces it.
+        let rom = unsafe { std::slice::from_raw_parts(0x0810_6F60 as *const u8, 0x1000) };
+        let hints = lz77_decompress(rom);
+        let tiles = 0x0601_7B20 as *mut u8;
+        unsafe { std::ptr::write_bytes(tiles, 0xA5, hints.len()) };
+        pulse_key(KEY_DOWN, 2, 10);
+        pulse_key(KEY_A, 2, 30);
+        assert_eq!(ewram_u32(0x0203_0558), 0x1100, "expected the command list");
+        assert_eq!(unsafe { std::slice::from_raw_parts(tiles, hints.len()) }, &hints[..]);
+    }
+
+    /// The GBA BIOS LZ77 format: a size header, then groups of eight literals or back references.
+    fn lz77_decompress(data: &[u8]) -> Vec<u8> {
+        let size = u32::from_le_bytes([data[1], data[2], data[3], 0]) as usize;
+        let mut out = Vec::with_capacity(size);
+        let mut at = 4;
+        while out.len() < size {
+            let flags = data[at];
+            at += 1;
+            for bit in 0..8 {
+                if out.len() >= size {
+                    break;
+                }
+                if flags & (0x80 >> bit) == 0 {
+                    out.push(data[at]);
+                    at += 1;
+                } else {
+                    let length = usize::from(data[at] >> 4) + 3;
+                    let back = (usize::from(data[at] & 0xF) << 8 | usize::from(data[at + 1])) + 1;
+                    at += 2;
+                    for _ in 0..length {
+                        out.push(out[out.len() - back]);
+                    }
+                }
+            }
+        }
+        out.truncate(size);
+        out
+    }
+
+    #[test]
     fn headless_pause_menu_submenus_and_chest_opcode_0x70() {
         let _guard = ENGINE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         init_at_idle();
