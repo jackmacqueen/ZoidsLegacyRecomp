@@ -325,6 +325,8 @@ void RunMenuScript(uintptr_t script_addr) {
                     ev = *pressed;
                     *repeat_frames = 0u;
                 }
+                /* callers read this to see which key ended the menu, such as L or R */
+                *(volatile u16 *)GBA_PTR(0x0200A884u) = ev;
 
                 if (ev & 0x40u) { /* UP */
                     if (*sel_item > 0u) {

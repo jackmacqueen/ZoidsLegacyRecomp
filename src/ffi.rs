@@ -586,6 +586,45 @@ mod tests {
     }
 
     #[test]
+    fn headless_battle_shows_unit_status_on_l_and_r() {
+        let _guard = ENGINE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        init_at_idle();
+        if !is_rom_loaded() {
+            return;
+        }
+        unsafe {
+            initialize_new_game_player_state();
+            let z_slot = add_player_zoid_with_pilot(1, 0, 1);
+            assign_zoid_to_player_team(0, z_slot);
+            set_ewram_u8(0x0203_0664, 1);
+            set_ewram_u32(0x0203_0558, 0xFF00);
+            set_ewram_u32(0x0202_1690, 9);
+        }
+        tick_idle(5);
+        unsafe {
+            set_ewram_u8(0x0203_0664, 2);
+            set_ewram_u32(0x0203_0558, 0);
+        }
+        for _ in 0..200 {
+            if ewram_u32(0x0203_0558) == 0x1030 {
+                break;
+            }
+            pulse_key(KEY_A, 2, 6);
+        }
+        assert_eq!(ewram_u32(0x0203_0558), 0x1030, "expected the round command menu");
+        tick_idle(30);
+        // the status screen moves the camera's centre, and puts it back on closing
+        let center_x = || unsafe { std::ptr::read_volatile(0x0300_33D8 as *const u32) };
+        for (key, name) in [(1u16 << 8, "R"), (1 << 9, "L")] {
+            pulse_key(key, 3, 40);
+            assert_eq!(center_x(), 180, "{name} opens the status screen");
+            pulse_key(KEY_B, 3, 60);
+            assert_eq!(center_x(), 120, "B closes it after {name}");
+            assert_eq!(ewram_u32(0x0203_0558), 0x1030, "back at the round menu after {name}");
+        }
+    }
+
+    #[test]
     fn headless_battle_command_list_loads_its_button_hints() {
         let _guard = ENGINE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         init_at_idle();
