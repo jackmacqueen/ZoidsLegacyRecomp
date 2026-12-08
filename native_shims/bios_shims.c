@@ -464,6 +464,20 @@ static s32 native_hblank_transition_cb(void) {
     return 0;
 }
 
+/* BG0 scroll (ROM 0x08000844): each line takes its vertical scroll from the buffer on screen. */
+static s32 native_hblank_bg0_scroll_cb(void) {
+    u16 vcount = *(const volatile u16 *)GBA_PTR(REG_VCOUNT_ADDR);
+    u8 page;
+
+    if (vcount >= 160u) {
+        return 0;
+    }
+    page = *(const volatile u8 *)GBA_PTR(0x0203198Du);
+    *(volatile u16 *)GBA_PTR(0x04000012u) =
+        *(const volatile u16 *)GBA_PTR(0x0203198Eu + (u32)page * 320u + vcount * 2u);
+    return 0;
+}
+
 static void *resolve_callback(uintptr_t addr_or_fn, void *caller_ret) {
     return resolve_callback_impl(addr_or_fn, caller_ret, "CallFunctionR*");
 }
@@ -501,6 +515,11 @@ static void *resolve_callback_impl(uintptr_t addr_or_fn, void *caller_ret, const
     }
     if ((addr32 & ~1u) == 0x03005F7Cu) {
         return (void *)native_hblank_transition_cb;
+    }
+    /* Several scenes copy their own routine here, so check which one is loaded. */
+    if ((addr32 & ~1u) == 0x030060FCu
+        && memcmp((const void *)GBA_PTR(0x030060FCu), (const void *)GBA_PTR(0x08000844u), 80) == 0) {
+        return (void *)native_hblank_bg0_scroll_cb;
     }
     void *target = native_lookup_rom_func(addr32);
     if (!target) {

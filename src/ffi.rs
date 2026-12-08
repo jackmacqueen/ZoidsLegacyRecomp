@@ -10721,6 +10721,74 @@ mod tests {
             assert!(failures.is_empty(), "{} failures, first: {:#?}", failures.len(), &failures[..failures.len().min(8)]);
         }
 
+        /// The ROM's wave task never returns; after six frames its loop branch becomes
+        /// a return.
+        extern "C" fn wave_update() {
+            trace_update();
+            if UPDATE_TRACE.lock().unwrap().len() == 6 {
+                wr16(0x080A_795E, 0xBDF0);
+            }
+        }
+
+        #[test]
+        fn the_background_scroll_scene_matches_the_rom() {
+            unsafe extern "C" {
+                #[link_name = "func_080A53B0"]
+                fn call_scene_function(slot: u8, cursor: *mut *const u8) -> i32;
+                fn WriteWaveScrollLines(phase: u8);
+                #[link_name = "func_080ECD5C"]
+                fn call_function(address: usize) -> i32;
+            }
+            let Some(_guard) = setup() else { return };
+            let mut failures = Vec::new();
+            for seed in 0..2u32 {
+                stage_battle_rewards(seed);
+                wr8(0x0300_0074, 1);
+                failures.extend(compare_command_with(fusion_update, 0x080A_53B0, call_scene_function, &[0, 4], &format!("scene {seed}")));
+            }
+
+            for page in 0..2u8 {
+                wr8(0x0203_198D, page);
+                for i in 0..320 {
+                    wr16(0x0203_198E + i * 2, 0x1111);
+                }
+                let start = capture_memory();
+                UPDATE_TRACE.lock().unwrap().clear();
+                for phase in 0..6 {
+                    unsafe { WriteWaveScrollLines(phase) };
+                    trace_update();
+                }
+                let (c_trace, c_end) = (UPDATE_TRACE.lock().unwrap().clone(), capture_memory());
+                restore_memory(&start);
+                UPDATE_TRACE.lock().unwrap().clear();
+                let branch = rd16(0x080A_795E);
+                assert_eq!(branch, 0xE7DB, "the wave task's loop branch");
+                on_game_stack(&|| {
+                    crate::thumb::Cpu::call(0x080A_7914, &[], &mut CommandHost(wave_update));
+                });
+                wr16(0x080A_795E, branch);
+                if *UPDATE_TRACE.lock().unwrap() != c_trace {
+                    failures.push(format!("wave page {page}: {:?}", first_difference(&c_end, &capture_memory())));
+                }
+            }
+
+            // the HBlank routine the scene copies into IWRAM
+            for i in 0..80u32 {
+                wr8(0x0300_60FC + i, rd8(0x0800_0844 + i));
+            }
+            for i in 0..320 {
+                wr16(0x0203_198E + i * 2, 0x2000 + i as u16);
+            }
+            for (page, line, expected) in [(0u8, 0u16, 0x2000u16), (0, 77, 0x204D), (1, 0, 0x20A0), (1, 159, 0x213F), (1, 160, 0xBEEF)] {
+                wr8(0x0203_198D, page);
+                wr16(0x0400_0006, line);
+                wr16(0x0400_0012, 0xBEEF);
+                unsafe { call_function(0x0300_60FD) };
+                assert_eq!(rd16(0x0400_0012), expected, "page {page} line {line}");
+            }
+            assert!(failures.is_empty(), "{} failures, first: {:#?}", failures.len(), &failures[..failures.len().min(8)]);
+        }
+
         #[test]
         fn presenting_battle_results_matches_the_rom() {
             let Some(_guard) = setup() else { return };
