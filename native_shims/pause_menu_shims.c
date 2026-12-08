@@ -182,19 +182,7 @@ s32 RunRecoveryItemMenu(void) {
 extern u8 RunZoidDataMenu_done_anchor;
 #undef RunZoidDataMenu_done_anchor
 
-void DrawEquipmentStats(u32 equipment_stats_addr, u8 window_id, u8 layout_id) asm("func_080ACDA8");
-void DrawEquipmentStats(u32 equipment_stats_addr, u8 window_id, u8 layout_id) {
-    static const u32 layout_scripts[4] = { 0x0800146Eu, 0x08002E2Eu, 0x08006978u, 0x080046B5u };
-    if (layout_id < 4u) {
-        RunMenuScript(layout_scripts[layout_id]);
-    }
-    if (equipment_stats_addr == 0u) return;
-    const u8 *eq = (const u8 *)GBA_PTR(equipment_stats_addr);
-    const u8 *layout = (const u8 *)GBA_PTR(0x087A1E7Fu + (u32)layout_id * 28u);
-    PrintWindowNumberAt(*(const s16 *)(eq + 10), 4, 0, 0xA, window_id, layout[2], layout[3]);
-    PrintWindowNumberAt(*(const s16 *)(eq + 12), 3, 0, 0xA, window_id, layout[6], layout[7]);
-    PrintWindowNumberAt(*(const s16 *)(eq + 18), 3, 0, 0xA, window_id, layout[22], layout[23]);
-}
+extern void DrawEquipmentStats(const void *part, s32 window_id, s32 layout_id) asm("func_080ACDA8");
 
 extern void BuildUnlockedZoidModelSelection(u8 recipe_filter_mode) asm("func_080B65E4");
 extern void DrawZoidDevelopmentRequirements(u32 recipe_addr, s32 window_id) asm("func_080AC87C");
@@ -306,7 +294,7 @@ u8 ShowZoidModelStatsAndEquipment(u32 base_record_addr, u8 play_confirmation_sou
                 if (idx != prev) {
                     u16 eid = *(const u16 *)(base + 0x1Au + (u32)idx * 4u);
                     if (eid != 0u) {
-                        DrawEquipmentStats(0x087B2524u + (u32)eid * 0x18u, 2, 0);
+                        DrawEquipmentStats((const void *)(uintptr_t)(0x087B2524u + (u32)eid * 0x18u), 2, 0);
                     } else {
                         RunMenuScript(0x080014CBu);
                     }
@@ -466,7 +454,7 @@ static void append_equipment_rows_for_zoid(u8 eq_slot, const u8 *zoid) {
         AppendWindowTextItem(0, name_addr);
     }
     if (count > 0u) {
-        DrawEquipmentStats(0x087B2524u + (u32)ids[0] * 24u, 1, 1);
+        DrawEquipmentStats((const void *)(uintptr_t)(0x087B2524u + (u32)ids[0] * 24u), 1, 1);
     }
 }
 

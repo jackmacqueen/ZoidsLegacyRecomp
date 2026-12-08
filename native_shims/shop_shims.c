@@ -38,7 +38,7 @@ extern void ClearWindowTextList(u8 win_id) asm("func_08098834");
 extern void AppendWindowTextItem(s32 win_id, uintptr_t text_addr) asm("func_080988C8");
 extern void RunMenuScript(uintptr_t script_addr) asm("func_08098BB4");
 extern void LoadMenuGradientBackground(s32 bg_idx, s32 char_block, s32 screen_block, s32 pal_a, s32 pal_b) asm("func_0809AB44");
-extern void DrawEquipmentStats(u32 equipment_stats_addr, u8 window_id, u8 layout_id) asm("func_080ACDA8");
+extern void DrawEquipmentStats(const void *part, s32 window_id, s32 layout_id) asm("func_080ACDA8");
 extern void AppendRecoveryItemInventoryRows(u8 win_id) asm("func_080AC7BC");
 extern void BuildFilteredPlayerZoidSelection(u16 req_flags, u16 excl_flags, s32 group_id) asm("func_080B61C8");
 extern void AppendPlayerZoidSelectionRows(u8 win_id, u16 reject_filters) asm("func_080AC214");
@@ -281,7 +281,7 @@ void RunEquipmentShop(void) {
                     u16 eq_id = shop_eq[cur];
                     u32 price = *(const u32 *)GBA_PTR(0x087A2390u + (u32)eq_id * 4u);
                     ClearWindow(5);
-                    DrawEquipmentStats(0x087B2524u + (u32)eq_id * 0x18u, 5, 3);
+                    DrawEquipmentStats((const void *)(uintptr_t)(0x087B2524u + (u32)eq_id * 0x18u), 5, 3);
                     PrintWindowNumberAt((s32)price, 6, 0, 2, 5, 6, 8);
                     PrintWindowNumberAt(*(u8 *)GBA_PTR(0x02028218u + eq_id), 2, 0, 2, 6, 0xA, 0);
                     RunMenuScript(0x080046AAu);
@@ -342,7 +342,7 @@ void RunEquipmentShop(void) {
                     u8 eq_id = ids[cur];
                     u32 sell_price = *(const u32 *)GBA_PTR(0x087A2390u + (u32)eq_id * 4u) / 2u;
                     ClearWindow(5);
-                    DrawEquipmentStats(0x087B2524u + (u32)eq_id * 0x18u, 5, 3);
+                    DrawEquipmentStats((const void *)(uintptr_t)(0x087B2524u + (u32)eq_id * 0x18u), 5, 3);
                     PrintWindowNumberAt((s32)sell_price, 6, 0, 2, 5, 6, 8);
                     PrintWindowNumberAt(*(u8 *)GBA_PTR(0x02028218u + eq_id), 2, 0, 2, 6, 0xA, 0);
                     RunMenuScript(0x080046AAu);

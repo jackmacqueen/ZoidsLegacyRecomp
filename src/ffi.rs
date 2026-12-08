@@ -11643,6 +11643,64 @@ mod tests {
         }
 
         #[test]
+        fn equipment_stats_match_the_rom() {
+            let Some(_guard) = setup() else { return };
+            unsafe extern "C" {
+                #[link_name = "func_080ACDA8"]
+                fn draw_stats(part: usize, window: i32, layout: i32);
+            }
+            let mut failures: Vec<String> = Vec::new();
+            let mut next = random_from(1200);
+            // made-up parts, beside the weapon names' table
+            let part = 0x0203_F000u32;
+            for case in 0..500u32 {
+                stage_menus(case);
+                unsafe {
+                    window_ui::open(5, 0, 2, 30, 12, 0);
+                }
+                // some real parts, mostly random ones covering every branch
+                let address = if case % 5 == 0 {
+                    0x087B_2524 + 24 * (1 + next(120))
+                } else {
+                    for i in 0..24 {
+                        wr8(part + i, 0);
+                    }
+                    wr16(part + 2, next(8) as u16);
+                    wr8(part + 4, next(24) as u8);
+                    let group = next(4);
+                    let mask = match group {
+                        0 => next(0x100),
+                        1 => next(32) << 8,
+                        2 => next(4) << 16,
+                        _ => next(32) << 24,
+                    };
+                    let mut flags = if next(2) == 0 { mask } else { next(0x8000) };
+                    if wr_support(part) {
+                        // the low byte also says which kind of support it is
+                        flags = (flags & !0xFF) | next(24);
+                    }
+                    wr32(part + 4, flags);
+                    wr8(part + 8, next(8) as u8);
+                    wr8(part + 9, next(9) as u8);
+                    for offset in [10, 12, 16, 18] {
+                        wr16(part + offset, next(300) as u16);
+                    }
+                    wr8(part + 21, if next(3) == 0 { 1 + next(5) as u8 } else { 0 });
+                    part
+                };
+                let layout = next(4);
+                let c = move || unsafe { draw_stats(address as usize, 5, layout as i32) };
+                failures.extend(compare_screen(&c, 0x080A_CDA8, &[address, 5, layout], &format!("case {case} layout {layout}")));
+                assert!(failures.len() < 6, "{failures:#?}");
+            }
+            assert!(failures.is_empty(), "{failures:#?}");
+        }
+
+        fn wr_support(part: u32) -> bool {
+            rd16(part + 2) & 1 != 0
+        }
+
+        #[test]
         fn presenting_battle_results_matches_the_rom() {
             let Some(_guard) = setup() else { return };
             let mut destroyed = 0;

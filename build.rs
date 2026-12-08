@@ -809,6 +809,7 @@ const DECOMP_M1_SOURCES: &[&str] = &[
     "ui/draw_zoid_optional_weapon_power.c",
     "ui/append_zoid_optional_equipment_rows.c",
     "ui/append_player_equipment_selection_rows.c",
+    "ui/draw_equipment_stats.c",
     "ui/create_title_menu_selection_sprites.c",
     "ui/destroy_player_selection_status_sprites.c",
     "ui/does_player_zoid_match_model_group.c",
