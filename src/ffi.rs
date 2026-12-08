@@ -479,6 +479,52 @@ mod tests {
     }
 
     #[test]
+    fn headless_battle_attacks_play_in_the_battle_scene() {
+        let _guard = ENGINE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        init_at_idle();
+        if !is_rom_loaded() {
+            return;
+        }
+        unsafe {
+            initialize_new_game_player_state();
+            let z_slot = add_player_zoid_with_pilot(1, 0, 1);
+            assign_zoid_to_player_team(0, z_slot);
+            set_ewram_u8(0x0203_0664, 1);
+            set_ewram_u32(0x0203_0558, 0xFF00);
+            set_ewram_u32(0x0202_1690, 9);
+        }
+        tick_idle(5);
+        unsafe {
+            set_ewram_u8(0x0203_0664, 2);
+            set_ewram_u32(0x0203_0558, 0);
+        }
+        // total HP of one side's six units; side records are eight units apart
+        let side_hp = |first: u32| (first..first + 6).map(|s| u32::from(ewram_u16(0x0203_4B4C + s * 0x270 + 6))).sum::<u32>();
+
+        // Pressing A starts the battle, picks the first weapon and target, and lets the enemy act.
+        let mut start = None;
+        let (mut scenes, mut returns, mut was_in_scene) = (0, 0, false);
+        let mut done = false;
+        for _ in 0..600 {
+            pulse_key(KEY_A, 2, 14);
+            let in_scene = game_mode() == 10;
+            scenes += u32::from(in_scene && !was_in_scene);
+            returns += u32::from(!in_scene && was_in_scene && game_mode() == 9);
+            was_in_scene = in_scene;
+            let now = (side_hp(0), side_hp(8));
+            if now.0 != 0 && now.1 != 0 {
+                let before = *start.get_or_insert(now);
+                done = now.0 < before.0 && now.1 < before.1 && returns >= 2;
+            }
+            if done {
+                break;
+            }
+        }
+        assert!(done, "expected attacks both ways: {scenes} scenes, {returns} returns, started at {start:?}, now {:?}",
+                (side_hp(0), side_hp(8)));
+    }
+
+    #[test]
     fn headless_pause_menu_submenus_and_chest_opcode_0x70() {
         let _guard = ENGINE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         init_at_idle();
@@ -9385,6 +9431,97 @@ mod tests {
             assert!(failures.is_empty(), "{} differ:\n{}", failures.len(), failures.join("\n"));
             assert_eq!(compared.len(), 226, "functions compared");
             assert!(frames > 2000, "only {frames} frames compared");
+        }
+
+        #[test]
+        fn random_battle_action_matches_the_rom() {
+            let Some(_guard) = setup() else { return };
+            unsafe extern "C" {
+                #[link_name = "func_080CA650"]
+                fn append_random_action();
+            }
+            const STATE: u32 = 0x0203_4B4C;
+            // (unit EP, EP already planned, action cost): affordable, exactly affordable, one short
+            for (ep, planned, cost) in [(100u16, 0u16, 10u16), (30, 20, 10), (29, 20, 10), (0, 0, 10)] {
+                for seed in 0..24u32 {
+                    stage_effect_group(1, 0, 0);
+                    for offset in 0..0xA200 {
+                        wr8(STATE + offset, 0);
+                    }
+                    let side = seed & 1;
+                    let unit = STATE + side * 0x1380;
+                    wr8(STATE + 0x27A4, side as u8);
+                    wr32(STATE + 0x27A8, unit);
+                    wr16(unit + 8, ep);
+                    wr8(STATE + 0xA1AF, (seed % 3) as u8);
+                    for slot in 0..4u32 {
+                        for index in 0..3u32 {
+                            wr16(STATE + 0x27C8 + (slot * 3 + index) * 0x384 + 8, cost + index as u16 * 40);
+                        }
+                    }
+                    wr8(0x0203_EFA8, 3);
+                    for candidate in 0..3u32 {
+                        wr8(0x0203_EF70 + candidate, (candidate + 1) as u8);
+                        wr8(0x0203_EFA9 + candidate, (candidate + 2) as u8);
+                        for target in 0..6u32 {
+                            wr8(0x0203_EF78 + candidate * 6 + target, (candidate * 6 + target) as u8 % 12);
+                        }
+                    }
+                    wr16(0x0203_EFB2, planned);
+                    let begin = capture_memory();
+                    let mut images = [begin.clone(), begin];
+                    let difference = lockstep(&mut images, seed, &|| unsafe { append_random_action() }, &|| {
+                        run_rom(0x080C_A650, &[]);
+                    });
+                    assert_eq!(difference, None, "ep {ep} planned {planned} cost {cost} seed {seed}");
+                }
+            }
+        }
+
+        #[test]
+        fn hblank_routines_follow_their_line_masks() {
+            let Some(_guard) = setup() else { return };
+            unsafe extern "C" {
+                #[link_name = "func_080ECD5C"]
+                fn call(routine: usize) -> i32;
+            }
+            let run = |routine: u32| unsafe { call(routine as usize | 1) };
+            // screen transition: a set mask byte shows the line, a clear one blacks it out
+            wr16(0x0300_004E, 0x1234);
+            wr16(0x0300_0052, 7);
+            wr32(0x0300_5EF8, 0x1122_3344);
+            wr8(0x0300_5F7A, 1);
+            for (line, mask) in [(0u16, 1u8), (1, 0), (159, 1), (160, 0)] {
+                wr16(0x0400_0006, line);
+                wr8(0x0200_2740 + 160 + u32::from(line), mask);
+                wr16(0x0400_0050, 0xAAAA);
+                wr16(0x0400_0054, 0xAAAA);
+                wr32(0x0400_0048, 0xAAAA_AAAA);
+                run(0x0300_5F7C);
+                let expected = match (line, mask) {
+                    (160, _) => (0xAAAA, 0xAAAA, 0xAAAA_AAAA),
+                    (_, 0) => (0xFF, 16, 0x3F3F_3F3F),
+                    _ => (0x1234, 7, 0x1122_3344),
+                };
+                assert_eq!((rd16(0x0400_0050), rd16(0x0400_0054), rd32(0x0400_0048)), expected, "line {line}");
+            }
+            // battle window: a set mask byte turns BG1 and the sprite window off
+            wr8(0x0203_4868, 1);
+            for (line, mask) in [(0u16, 1u8), (1, 0), (127, 1), (128, 0)] {
+                wr16(0x0400_0006, line);
+                wr8(0x0203_EE70 + 128 + u32::from(line), mask);
+                let before = if mask != 0 { 0x9341 } else { 0x1141 };
+                wr16(0x0400_0000, before);
+                wr16(0x0400_0050, 0xAAAA);
+                wr16(0x0300_004E, 0xAAAA);
+                run(0x0300_605C);
+                let expected = match (line, mask) {
+                    (128, _) => (before, 0xAAAA, 0xAAAA),
+                    (_, 0) => (before | 0x8200, 0x643, 0x643),
+                    _ => (before & !0x8200, 0, 0),
+                };
+                assert_eq!((rd16(0x0400_0000), rd16(0x0400_0050), rd16(0x0300_004E)), expected, "line {line}");
+            }
         }
 
         #[test]

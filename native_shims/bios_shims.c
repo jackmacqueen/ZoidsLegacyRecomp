@@ -419,7 +419,48 @@ static s32 native_hblank_window_cb(void) {
     return 0;
 }
 
+/* Battle scanline window (ROM 0x080007A4): a mask byte per line of the top 128 hides or blends BG1. */
 static s32 native_hblank_battle_window_cb(void) {
+    u16 vcount = *(const volatile u16 *)GBA_PTR(REG_VCOUNT_ADDR);
+    volatile u16 *dispcnt = (volatile u16 *)GBA_PTR(0x04000000u);
+    u16 blend = 0;
+    u8 bank;
+
+    if (vcount >= 128u) {
+        return 0;
+    }
+    bank = *(const volatile u8 *)GBA_PTR(0x02034868u);
+    if (*(const volatile u8 *)GBA_PTR(0x0203EE70u + (u32)bank * 128u + vcount) != 0) {
+        *dispcnt &= (u16)~0x8200u;
+    } else {
+        *dispcnt |= 0x8200u;
+        blend = 0x643u;
+    }
+    *(volatile u16 *)GBA_PTR(0x04000050u) = blend;
+    *(volatile u16 *)GBA_PTR(0x0300004Eu) = blend;
+    return 0;
+}
+
+/* Screen transition (ROM 0x08000700): lines whose mask byte is clear are blacked out. */
+static s32 native_hblank_transition_cb(void) {
+    u16 vcount = *(const volatile u16 *)GBA_PTR(REG_VCOUNT_ADDR);
+    u16 blend = 0xFFu;
+    u16 brightness = 16u;
+    u32 windows = 0x3F3F3F3Fu;
+    u8 bank;
+
+    if (vcount >= 160u) {
+        return 0;
+    }
+    bank = *(const volatile u8 *)GBA_PTR(0x03005F7Au);
+    if (*(const volatile u8 *)GBA_PTR(0x02002740u + (u32)bank * 160u + vcount) != 0) {
+        blend = *(const volatile u16 *)GBA_PTR(0x0300004Eu);
+        brightness = *(const volatile u16 *)GBA_PTR(0x03000052u);
+        windows = *(const volatile u32 *)GBA_PTR(0x03005EF8u);
+    }
+    *(volatile u16 *)GBA_PTR(0x04000050u) = blend;
+    *(volatile u16 *)GBA_PTR(0x04000054u) = brightness;
+    *(volatile u32 *)GBA_PTR(0x04000048u) = windows;
     return 0;
 }
 
@@ -457,6 +498,9 @@ static void *resolve_callback_impl(uintptr_t addr_or_fn, void *caller_ret, const
     }
     if ((addr32 & ~1u) == 0x0300605Cu) {
         return (void *)native_hblank_battle_window_cb;
+    }
+    if ((addr32 & ~1u) == 0x03005F7Cu) {
+        return (void *)native_hblank_transition_cb;
     }
     void *target = native_lookup_rom_func(addr32);
     if (!target) {

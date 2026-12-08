@@ -1282,6 +1282,7 @@ extern void RunItemShop(void) asm("func_080B68F8");
 extern void RunEquipmentShop(void) asm("func_080B7390");
 extern void RunZoidsLab(void) asm("func_080BA588");
 extern void RunBattle(void) asm("func_080BBA04");
+extern void RunBattleScene(void) asm("func_080CD6D8");
 extern uint32_t g_initial_mode_override;
 void RunGameStateMachine(void) {
     ResetEquipmentStatBufferDepth();
@@ -1313,6 +1314,8 @@ void RunGameStateMachine(void) {
             RunZoidsLab();
         } else if (mode == 9u) {
             RunBattle();
+        } else if (mode == 10u) {
+            RunBattleScene();
         } else if (mode == 12u) {
             RunTownMap();
         } else if (mode == 15u) {
