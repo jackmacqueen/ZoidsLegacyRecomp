@@ -16,6 +16,7 @@ Read `DESHIMMING_GUIDE.md` for the full breakdown of which shims stay permanentl
 - `native_shims/pause_menu_shims.c` — **8 remaining**: `RunRecoveryItemMenu`, `DrawEquipmentStats`, `ShowZoidModelStatsAndEquipment`, `RunZoidDataMenu`, `RunPlayerEquipmentMenu`, `RunPlayerPilotAssignmentMenu`, `RunPlayerTeamFormationMenu`, `RunPauseMenu`.
 - `native_shims/shop_shims.c` — **7 remaining**: `RunItemShop`, `RunEquipmentShop`, `RunDestroyedZoidRepairMenu`, `RunZoidDevelopmentMenu`, `RunZoidSaleMenu`, `RunZoidCauDevelopmentMenu`, `RunZoidCustomizationMenu`.
 - **Keep permanently (do NOT de-shim):** `native_bridge.c`, `bios_shims.c`, `task_scheduler.c`, `audio_stubs.c`, `sram_and_menus.c`, and the hardware/64-bit ABI bridges in `native_overrides.c`.
+- A shim silently wins over a decomp definition of the same `func_08...` symbol (the link does not fail), even in a "permanent" file. Empty `UnlockZoidData` and `AddZoidCoresToInventory` stubs hid the compiled ones this way. When porting or debugging, check `native_shims/` for the address too.
 
 ### Next `RunBattle` Dependency Targets
 Update: link-cable functions are now permanent no-op stubs in `native_overrides.c`, and the other 7 missing functions have TEMPORARY stubs at the end of `battle_shims.c` (PrepareBattleDeckCommandData, AnimateBattleCombinationDeparture/Arrival, ExecuteBattleDeckCommand, ProcessBattleOutcomeAndRewards, ShowBattleUnitStatusViewer, ApplyBattleAuxiliaryPilotEffects). `RollBattleActionOutcomes` and `FindActiveBattleAuxiliaryPilotEffectValue` are now real ports with tests. Replace each with the real port. `run_battle.c` is compiled. Only the earliest phases (enemy announcement, main menu) are exercised by `headless_battle_enter_start_step_and_exit`; the rest were decoded by hand from the m2c output and are untested. Link-cable phases are ported but dead (the link stubs never complete).
@@ -68,7 +69,7 @@ cargo test
 ```
 - `.cargo/config.toml` sets `ZOIDS_STRICT_CALLBACKS = "1"` by default.
 - Speed: tests build the Rust at `opt-level = 1` and the build script at 2, while the C stays at `-O0` in debug builds (`new_c_build` in `build.rs`) and compiles in parallel. Tests share one GBA memory, so they run one at a time under `ENGINE_LOCK`; a slow comparison can split itself over child processes with `shard_across_processes`.
-- `build.rs` must pass `run_static_porting_checks()` with zero warnings, and all 335 tests (`ppu::tests::*`, `ffi::tests::*`, and `ffi::tests::battle_c::*`) must pass.
+- `build.rs` must pass `run_static_porting_checks()` with zero warnings, and all 336 tests (`ppu::tests::*`, `ffi::tests::*`, and `ffi::tests::battle_c::*`) must pass.
 - `ffi::tests::battle_c::*` (in `src/ffi.rs`) call the ported battle C directly through FFI by `func_08...` alias and poke/read GBA memory at its real fixed addresses (RAM, ROM, sprites). When you port a function, add tests there; a good check is to mutate the C and confirm a test fails (beware equivalent mutants). They `return` early if no ROM is loaded, so a missing `ZoidsLegacy.gba` makes them pass vacuously.
 - Known open question: `AddBattleEffect`'s slot scan can reach index 32 (one past `effects[]`) because it wraps only when `slot > 0x1F`; the C matches the m2c output but is untested for a full table.
 

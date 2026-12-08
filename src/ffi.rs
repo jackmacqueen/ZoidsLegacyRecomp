@@ -9635,6 +9635,45 @@ mod tests {
         }
 
         #[test]
+        fn zoid_data_and_core_rewards_match_the_rom() {
+            let Some(_guard) = setup() else { return };
+            unsafe extern "C" {
+                #[link_name = "func_080E5DC4"]
+                fn unlock_zoid_data(model: u32) -> i32;
+                #[link_name = "func_080E5E0C"]
+                fn add_zoid_cores(core: u32, quantity: u32) -> i32;
+            }
+            // the catalogue flags and the inventory that follows them
+            let clear = || for offset in 0..0x200 { wr8(0x0202_17B4 + offset, 0) };
+            let both = |address: u32, args: &[u32], c: &dyn Fn() -> i32| {
+                let start = capture_memory();
+                let mut images = [start.clone(), start];
+                let results = [std::cell::Cell::new(-1), std::cell::Cell::new(-1)];
+                let difference = lockstep(&mut images, 0, &|| results[0].set(c()),
+                                          &|| results[1].set(run_rom(address, args) as i32));
+                assert_eq!(difference, None, "{address:#x} {args:?}");
+                assert_eq!(results[0].get(), results[1].get(), "{address:#x} {args:?} result");
+                restore_memory(&images[0]);
+                results[0].get()
+            };
+            clear();
+            // every model once and again; only the low byte of the number counts
+            for model in (0..=255u32).chain([5, 31, 32, 255, 0x105]) {
+                both(0x080E_5DC4, &[model], &|| unsafe { unlock_zoid_data(model) });
+            }
+            clear();
+            assert_eq!(both(0x080E_5DC4, &[40], &|| unsafe { unlock_zoid_data(40) }), 1);
+            assert_eq!(rd32(0x0202_17F4 + 100 + 4), 1 << 8, "data learned");
+            assert_eq!(rd32(0x0202_17B4 + 4), 1 << 8, "model catalogued");
+
+            clear();
+            for (core, quantity) in [(0u32, 1u32), (7, 1), (7, 98), (7, 1), (3, 99), (3, 200), (9, 100), (53, 255)] {
+                both(0x080E_5E0C, &[core, quantity], &|| unsafe { add_zoid_cores(core, quantity) });
+            }
+            assert_eq!(rd8(0x0202_17F4 + 10 + 7), 99, "cores are capped");
+        }
+
+        #[test]
         fn random_battle_action_matches_the_rom() {
             let Some(_guard) = setup() else { return };
             unsafe extern "C" {

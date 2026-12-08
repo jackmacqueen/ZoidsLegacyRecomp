@@ -791,12 +791,6 @@ void RunStartButtonSceneSkipTask(void) {
     }
 }
 
-void UnlockZoidData(s32 id) asm("func_080E5DC4");
-void UnlockZoidData(s32 id) { (void)id; }
-
-void AddZoidCoresToInventory(s32 id, s32 qty) asm("func_080E5E0C");
-void AddZoidCoresToInventory(s32 id, s32 qty) { (void)id; (void)qty; }
-
 /* Replaced stubs: now using real RunPlayerNameEntry from ui/run_player_name_entry.c */
 extern void DrawAppendedWindowTextItem(uintptr_t window) asm("func_0809885C");
 
