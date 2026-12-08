@@ -10317,6 +10317,231 @@ mod tests {
             assert!(longest > 100, "expected level ups with point dividing, longest run {longest}");
         }
 
+        static ROM_SIDE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+        /// One update during a script command. After a while, whatever it waits for
+        /// is reported as done.
+        extern "C" fn command_update() {
+            if ROM_SIDE.load(std::sync::atomic::Ordering::Relaxed) {
+                rom_update();
+            } else {
+                host_update();
+            }
+            let n = UPDATE_TRACE.lock().unwrap().len();
+            assert!(n < 3000, "the command never finishes");
+            wr16(0x0300_000E, if n % 11 == 3 { 1 } else { 0 });
+            if n >= 40 {
+                wr8(0x0203_3FD0, 0);
+                wr8(0x0203_4863, 0);
+                wr8(0x0203_4869, 0);
+            }
+        }
+
+        struct CommandHost;
+        impl crate::thumb::Host for CommandHost {
+            fn call(&mut self, address: u32, args: [u32; 4]) -> Option<u32> {
+                RewardHost.call(address, args)
+            }
+            fn call_with_stack(&mut self, address: u32, args: [u32; 4], sp: u32) -> Option<u32> {
+                if address == 0x080E_D17C {
+                    command_update();
+                    return Some(0);
+                }
+                RewardHost.call_with_stack(address, args, sp)
+            }
+            fn call_pointer(&mut self, target: u32, args: [u32; 4]) -> u32 {
+                RomHost.call_pointer(target, args)
+            }
+        }
+
+        type EventCommand = unsafe extern "C" fn(u8, *mut *const u8) -> i32;
+
+        mod battle_scene_commands {
+            macro_rules! commands {
+                ($($name:ident = $symbol:literal),*) => {
+                    unsafe extern "C" { $( #[link_name = $symbol] pub fn $name(slot: u8, cursor: *mut *const u8) -> i32; )* }
+                };
+            }
+            commands!(fuzor = "func_080A2D40", load_model = "func_080A2F68", load_pilot = "func_080A321C",
+                equipment_sprite = "func_080A3510", play_equipment = "func_080A3640", play_mounted = "func_080A3704",
+                play_impact = "func_080A37E8", play_model_impact = "func_080A38B0", phalanx = "func_080A39FC",
+                speed_lines = "func_080A3A20");
+        }
+
+        const SCRIPT_SCRATCH: u32 = 0x0203_F800;
+        const SCRIPT_CURSOR_SCRATCH: u32 = 0x0203_F8F0;
+
+        /// Runs a script command in C and in the ROM from the current memory, comparing
+        /// memory and sounds at every wait. The C result stays in memory.
+        fn compare_command(rom_address: u32, c: EventCommand, bytes: &[u8], what: &str) -> Option<String> {
+            for (i, &b) in bytes.iter().chain([0u8; 8].iter()).enumerate() {
+                wr8(SCRIPT_SCRATCH + i as u32, b);
+            }
+            wr32(0x0203_14C4, SCRIPT_SCRATCH);
+            wr32(SCRIPT_CURSOR_SCRATCH, SCRIPT_SCRATCH);
+            // enough for any animation: the fallback generator is not the same twice
+            let rolls: Vec<i32> = (0..0x8000u32).map(|i| ((i.wrapping_mul(4_050_377) >> 7) & 0x7FFF) as i32).collect();
+            let start = capture_memory();
+            let mut traces = Vec::new();
+            let mut ends = Vec::new();
+            for rom in [false, true] {
+                restore_memory(&start);
+                ROM_SIDE.store(rom, std::sync::atomic::Ordering::Relaxed);
+                unsafe { native_test_reset_song_log() };
+                script(&rolls);
+                UPDATE_TRACE.lock().unwrap().clear();
+                unsafe { reward_ui::native_test_set_yield_hook(Some(command_update)) };
+                on_game_stack(&|| {
+                    if rom {
+                        crate::thumb::Cpu::call(rom_address, &[0, SCRIPT_CURSOR_SCRATCH], &mut CommandHost);
+                    } else {
+                        let mut cursor = SCRIPT_SCRATCH as usize as *const u8;
+                        unsafe { c(0, &mut cursor) };
+                    }
+                });
+                unsafe { reward_ui::native_test_set_yield_hook(None) };
+                trace_update();
+                traces.push(UPDATE_TRACE.lock().unwrap().clone());
+                ends.push(capture_memory());
+            }
+            script(&[]);
+            let first = traces[0].iter().zip(&traces[1]).position(|(a, b)| a != b);
+            let difference = first_difference(&ends[0], &ends[1]);
+            restore_memory(&ends[0]);
+            if first.is_none() && traces[0].len() == traces[1].len() && difference.is_none() {
+                return None;
+            }
+            Some(format!("{what}: first differing wait {first:?} of {}/{}, end {difference:?}", traces[0].len(), traces[1].len()))
+        }
+
+        #[test]
+        fn battle_scene_script_commands_match_the_rom() {
+            use battle_scene_commands::*;
+            let Some(_guard) = setup() else { return };
+            let mut failures = Vec::new();
+            for seed in 0..12u32 {
+                stage_battle_rewards(seed);
+                let side = (seed % 2) as u8;
+                let flags = (seed / 2 % 4) as u8;
+                let model = [0x71u8, 25, 5, 64, 11, 17][(seed % 6) as usize];
+                wr8(0x0203_055E, if seed == 7 { 0xFD } else { (seed % 4) as u8 });
+                wr8(0x0203_1748, (seed % 3 == 1) as u8);
+                wr8(0x0203_0666, (seed % 4) as u8 % 3);
+                wr32(0x0203_1744, 0);
+                wr8(0x0203_17D8, if seed % 3 == 0 { 0 } else { 46 + (seed % 3) as u8 });
+                wr8(0x0203_17D9, 0);
+                let what = |name: &str| format!("seed {seed}: {name}");
+
+                // a pilot with a Zoid, one without, and one nobody has
+                let pilot = [1u8, 5, 96, 200][(seed % 4) as usize];
+                failures.extend(compare_command(0x080A_321C, load_pilot, &[0, pilot, side, flags], &what("load pilot")));
+                failures.extend(compare_command(0x080A_2F68, load_model, &[0, model, (seed / 3 % 2) as u8, side, flags], &what("load model")));
+                for layer in 0..3u8 {
+                    let equipment = 1 + (seed as u8 + layer) % 5; // there is no artwork for 0
+                    failures.extend(compare_command(0x080A_3510, equipment_sprite, &[0, layer, equipment], &what("equipment sprite")));
+                }
+                failures.extend(compare_command(0x080A_39FC, phalanx, &[46 + (seed % 3) as u8], &what("phalanx")));
+                failures.extend(compare_command(0x080A_3A20, speed_lines, &[0], &what("speed lines")));
+                // a steady window, a shaking background, or both, to end first
+                if seed % 4 == 0 || seed % 4 == 2 {
+                    wr8(0x0203_4863, 2);
+                }
+                if seed % 4 == 1 || seed % 4 == 2 {
+                    wr8(0x0203_4869, 1);
+                }
+                let item = 1 + seed * 7 % 40;
+                failures.extend(compare_command(0x080A_3640, play_equipment, &[0, (seed % 4) as u8, item as u8, 0], &what("play equipment")));
+                failures.extend(compare_command(0x080A_3704, play_mounted, &[0, (seed % 4) as u8], &what("play mounted")));
+                failures.extend(compare_command(0x080A_37E8, play_impact, &[0, item as u8, 0], &what("impact")));
+                failures.extend(compare_command(0x080A_38B0, play_model_impact, &[0, model, (seed % 3) as u8], &what("model impact")));
+
+                // two fusion parts in storage, one of them not marked as such
+                create_sprites();
+                for (slot, wanted) in (0..6u32).map(|s| (s, rd8(0x087A_18E0 + s))).filter(|&(_, w)| w != 0) {
+                    let zoid = 0x0202_18E4 + 4 + (20 + slot) * 0x70;
+                    wr8(zoid, wanted);
+                    wr8(zoid + 1, slot as u8 % 2);
+                    wr16(zoid + 4, if slot == 1 { 1 } else { 0x10 });
+                }
+                failures.extend(compare_command(0x080A_2D40, fuzor, &[0, (seed % 3) as u8, 0, side], &what("fuzor parts")));
+            }
+            assert!(failures.is_empty(), "{} failures, first: {:#?}", failures.len(), &failures[..failures.len().min(8)]);
+        }
+
+        unsafe fn body_callback(address: u32) -> unsafe extern "C" fn(u32) {
+            unsafe extern "C" {
+                fn func_080E0B1C(group: u32);
+                fn func_080E0B74(group: u32);
+                fn func_080E0BA8(group: u32);
+                fn func_080E0C44(group: u32);
+                fn func_080E0CA4(group: u32);
+                fn func_080E0D40(group: u32);
+                fn func_080E0D8C(group: u32);
+                fn func_080E0DE8(group: u32);
+                fn func_080E0E44(group: u32);
+                fn func_080E0EE0(group: u32);
+            }
+            match address {
+                0x080E_0B1C => func_080E0B1C,
+                0x080E_0B74 => func_080E0B74,
+                0x080E_0BA8 => func_080E0BA8,
+                0x080E_0C44 => func_080E0C44,
+                0x080E_0CA4 => func_080E0CA4,
+                0x080E_0D40 => func_080E0D40,
+                0x080E_0D8C => func_080E0D8C,
+                0x080E_0DE8 => func_080E0DE8,
+                0x080E_0E44 => func_080E0E44,
+                0x080E_0EE0 => func_080E0EE0,
+                _ => panic!("not a body callback"),
+            }
+        }
+
+        #[test]
+        fn zoid_body_sprite_callbacks_match_the_rom() {
+            let Some(_guard) = setup() else { return };
+            const GROUP: u32 = 0x0203_F800;
+            // (initialize, update, sprites)
+            let zoids: [(u32, Option<u32>, u32); 6] = [
+                (0x080E_0B1C, Some(0x080E_0B74), 1), (0x080E_0BA8, Some(0x080E_0C44), 2), (0x080E_0CA4, Some(0x080E_0D40), 2),
+                (0x080E_0D8C, None, 1), (0x080E_0DE8, None, 1), (0x080E_0E44, Some(0x080E_0EE0), 2),
+            ];
+            let host = |address: u32| {
+                let function = unsafe { body_callback(address) };
+                move || unsafe { function(GROUP) }
+            };
+            let mut failures = Vec::new();
+            for (initialize, update, sprites) in zoids {
+                for mirrored in [0u32, 2] {
+                    unsafe { clear_sprite_pools() };
+                    for i in 0..0xA0 {
+                        wr8(GROUP + i, 0);
+                    }
+                    wr32(GROUP, 1 | mirrored);
+                    wr32(GROUP + 0x8C, 77);
+                    let run = host(initialize);
+                    failures.extend(compare_with_rom(&run, initialize, &[GROUP]).map(|d| format!("{initialize:#x} {mirrored}: {d}")));
+                    run();
+                    let Some(update) = update else { continue };
+                    let run = host(update);
+                    for animation in [0u32, 1] {
+                        wr32(GROUP + 0x90, animation);
+                        for phase in [0u32, 1, 2, 255] {
+                            for ended in 0..1 << sprites {
+                                wr32(GROUP + 0x8C, phase);
+                                for i in 0..sprites {
+                                    let sprite = rd32(GROUP + 12 + i * 4);
+                                    assert!(sprite != 0, "{initialize:#x} made no sprite {i}");
+                                    wr32(sprite, (rd32(sprite) & !4) | 8 | if ended >> i & 1 != 0 { 4 } else { 0 });
+                                }
+                                failures.extend(compare_with_rom(&run, update, &[GROUP]).map(|d| format!("{update:#x} {mirrored} phase {phase} ended {ended}: {d}")));
+                            }
+                        }
+                    }
+                }
+            }
+            assert!(failures.is_empty(), "{} failures, first: {:#?}", failures.len(), &failures[..failures.len().min(8)]);
+        }
+
         #[test]
         fn presenting_battle_results_matches_the_rom() {
             let Some(_guard) = setup() else { return };

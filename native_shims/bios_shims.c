@@ -226,7 +226,7 @@ s32 CompareStrings(uintptr_t left_addr, uintptr_t right_addr) {
 static u32 g_rng_state = 0x12345678u;
 
 /* Test hook: while a script is loaded, the RNG returns its values in order. */
-#define RNG_SCRIPT_CAPACITY 64
+#define RNG_SCRIPT_CAPACITY 0x8000
 static s32 g_rng_script[RNG_SCRIPT_CAPACITY];
 static u32 g_rng_script_len = 0;
 static u32 g_rng_script_pos = 0;
