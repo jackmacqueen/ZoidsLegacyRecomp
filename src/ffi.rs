@@ -12199,6 +12199,11 @@ mod tests {
                 wr8(0x0202_73B9, 1);
                 wr8(0x0202_195A, 1);
                 wr8(0x0202_81F0, 1);
+                // and the battle formation screen until every unit has a place
+                for place in 0..6 {
+                    let there = rd8(unit_addr(0, place)) != 0;
+                    wr8(0x0203_EBD0 + place, if there { place as u8 } else { 0xFF });
+                }
             }
             if n % 5 == 0 {
                 wr8(0x0300_5F70, 0);
@@ -12370,6 +12375,42 @@ mod tests {
             wr8(0x0203_2A85, u8::from(next(10) == 0));
         }
 
+        /// The player's side of a battle, drawn from the stored Zoids.
+        fn stage_deck_party(next: &mut impl FnMut(u32) -> u32) {
+            for offset in 0..0x270 * 6 {
+                wr8(BATTLE_STATE + offset, 0);
+            }
+            let mut free: Vec<u32> = (1..30).filter(|&slot| rd8(0x0202_18E8 + slot * 0x70) != 0).collect();
+            for i in 0..6 {
+                wr8(0x0203_EBD0 + i, 0xFF);
+                wr8(0x0203_EE68 + i, 0);
+                if free.is_empty() || (i != 0 && next(4) == 0) {
+                    continue;
+                }
+                let slot = free.remove(next(free.len() as u32) as usize);
+                let (zoid, unit) = (0x0202_18E8 + slot * 0x70, unit_addr(0, i));
+                for byte in 0..0x70 {
+                    wr8(unit + byte, rd8(zoid + byte));
+                }
+                for byte in 0..64 {
+                    wr8(unit + 112 + byte, rd8(0x0202_7378 + u32::from(rd8(zoid + 2)) * 64 + byte));
+                }
+                wr16(unit + 4, rd16(unit + 4) & !0x0C | if next(3) == 0 { 1 } else { 0 });
+                wr8(unit + 56, [0, 0, 1, 2, 3][next(5) as usize]);
+                wr16(unit + 6, 1 + next(400) as u16);
+                wr8(0x0203_EE68 + i, slot as u8);
+            }
+            // an XL unit only stands in a middle place, with room around it
+            for middle in [1, 4] {
+                if rd8(unit_addr(0, middle)) != 0 && next(2) == 0 {
+                    wr8(unit_addr(0, middle) + 56, 4);
+                    for other in [middle - 1, middle + 1] {
+                        wr8(unit_addr(0, other) + 56, 0);
+                    }
+                }
+            }
+        }
+
         fn pause_screens_match_the_rom(first_seed: u32, cases: u32, screens: &[(u32, Option<u32>)]) {
             const SHARDS: u32 = 8;
             // only to skip when there is no ROM; the children do the work
@@ -12530,8 +12571,23 @@ mod tests {
                     }
                     script_keys(&[(1, 1), (0x80, 1), (1, 1), (0x80, 1), (1, 1), (0, 2)]);
                 }
+                if matches!(address, 0x080B_484C | 0x080B_2EF0 | 0x080C_2518) {
+                    stage_deck_party(&mut next);
+                }
+                if address == 0x080C_2518 {
+                    for word in 0..2 {
+                        wr32(0x0202_82E0 + word * 4, next(0x10000) << 16 | next(0x10000));
+                    }
+                    for i in 0..10 {
+                        wr8(BATTLE_STATE + 0x27B4 + i, next(52) as u8);
+                    }
+                }
+                wr8(0x0203_FF00, 0);
                 let c = || unsafe {
                     match address {
+                        0x080B_484C => func_080B484C(),
+                        0x080B_2EF0 => wr8(0x0203_FF00, func_080B2EF0()),
+                        0x080C_2518 => wr8(0x0203_FF00, func_080C2518()),
                         0x080B_0980 => func_080B0980(),
                         0x080A_F924 => {
                             func_080AF924();
@@ -12545,7 +12601,10 @@ mod tests {
                     }
                 };
                 let rom = || {
-                    crate::thumb::Cpu::call(address, &args, &mut PauseHost);
+                    let result = crate::thumb::Cpu::call(address, &args, &mut PauseHost);
+                    if matches!(address, 0x080B_2EF0 | 0x080C_2518) {
+                        wr8(0x0203_FF00, result as u8);
+                    }
                 };
                 failures.extend(compare_runs(pause_update, &c, &rom, &format!("case {case} at {address:#x}")));
                 for (i, &byte) in first_part.iter().enumerate() {
@@ -12565,6 +12624,9 @@ mod tests {
             fn func_080B0980();
             fn func_080B0D38();
             fn func_080B2108() -> u8;
+            fn func_080B484C();
+            fn func_080B2EF0() -> u8;
+            fn func_080C2518() -> u8;
             fn func_080B35D4(from_event: u8);
             fn func_080B571C();
         }
@@ -12582,6 +12644,91 @@ mod tests {
         #[test]
         fn equipment_screen_matches_the_rom() {
             pause_screens_match_the_rom(4000, 160, &[(0x080B_0D38, None)]);
+        }
+
+        /// Units with equipment, effects and turn order places, for what the deck
+        /// commands do to them.
+        fn stage_deck_units(next: &mut impl FnMut(u32) -> u32) {
+            stage_battle_results(next(14));
+            for side in 0..2u32 {
+                for slot in 0..6u32 {
+                    let unit = unit_addr(side, slot);
+                    wr8(unit, if next(5) == 0 { 0 } else { 1 + next(120) as u8 });
+                    wr8(unit + 1, next(3) as u8);
+                    wr16(unit + 4, [0, 0, 8, 0x40, 0x20][next(5) as usize]);
+                    for byte in 18..54 {
+                        wr8(unit + byte, next(20) as u8);
+                    }
+                    wr8(unit + 56, next(5) as u8);
+                    wr16(unit + 16, 1 + next(200) as u16); // level
+                    wr16(unit + 58, 100 + next(900) as u16);
+                    for part in 0..8 {
+                        wr16(unit + 80 + part * 4, next(4) as u16);
+                        wr16(unit + 82 + part * 4, if next(2) == 0 { 0 } else { 1 + next(90) as u16 });
+                    }
+                }
+            }
+            for i in 0..6 {
+                wr8(BATTLE_STATE + 0x2700 + i, i as u8);
+                wr8(BATTLE_STATE + 0x2706 + i, 0xFF);
+            }
+        }
+
+        #[test]
+        fn deck_command_unit_helpers_match_the_rom() {
+            let Some(_guard) = setup() else { return };
+            unsafe extern "C" {
+                #[link_name = "func_080C052C"]
+                fn revive(side: u8, slot: u8);
+                #[link_name = "func_080C3440"]
+                fn absorb(side: u8, into: u8, part: u8);
+                #[link_name = "func_080C34A4"]
+                fn combine(side: u8, slot: u8, model: u8);
+            }
+            let mut failures: Vec<String> = Vec::new();
+            for case in 0..48u32 {
+                let mut next = random_from(7000 + case);
+                stage_deck_units(&mut next);
+                let (mut side, mut slot) = (next(2) as u8, next(6) as u8);
+                if case % 3 == 0 {
+                    // a real Zoid, so that its maximum HP survives recalculation
+                    stage_menus(case);
+                    stage_pause(&mut next);
+                    stage_deck_party(&mut next);
+                    (side, slot) = (0, 0);
+                }
+                let other = ((u32::from(slot) + 1 + next(5)) % 6) as u8;
+                if case % 3 == 0 {
+                    let unit = unit_addr(side.into(), slot.into());
+                    wr16(unit + 4, if case % 6 == 0 { 0x48 } else { 0x40 });
+                    wr16(unit + 6, 0);
+                    wr16(unit + 16, 1 + next(200) as u16);
+                }
+                let model = 1 + next(120) as u8;
+                let (address, args): (u32, Vec<u32>) = match case % 3 {
+                    0 => (0x080C_052C, vec![side.into(), slot.into()]),
+                    1 => (0x080C_3440, vec![side.into(), slot.into(), other.into()]),
+                    _ => (0x080C_34A4, vec![side.into(), slot.into(), model.into()]),
+                };
+                let c = || unsafe {
+                    match case % 3 {
+                        0 => revive(side, slot),
+                        1 => absorb(side, slot, other),
+                        _ => combine(side, slot, model),
+                    }
+                };
+                let rom = || {
+                    run_rom(address, &args);
+                };
+                failures.extend(compare_runs(menu_update, &c, &rom, &format!("case {case} at {address:#x}")));
+                assert!(failures.len() < 4, "{failures:#?}");
+            }
+            assert!(failures.is_empty(), "{failures:#?}");
+        }
+
+        #[test]
+        fn deck_command_screens_match_the_rom() {
+            pause_screens_match_the_rom(6000, 240, &[(0x080B_484C, None), (0x080B_2EF0, None), (0x080C_2518, None)]);
         }
 
         #[test]
