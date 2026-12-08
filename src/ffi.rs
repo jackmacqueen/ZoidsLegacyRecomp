@@ -9367,7 +9367,7 @@ mod tests {
             }
             restore_memory(&vec![0u8; capture_memory().len()]);
             assert!(failures.is_empty(), "{} differ:\n{}", failures.len(), failures.join("\n"));
-            assert_eq!(compared.len(), 188, "functions compared");
+            assert_eq!(compared.len(), 195, "functions compared");
             assert!(frames > 2000, "only {frames} frames compared");
         }
 
