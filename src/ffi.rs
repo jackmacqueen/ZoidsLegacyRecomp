@@ -9264,7 +9264,7 @@ mod tests {
             wr32(SHIELD_SPRITE, 0);
             let group = unsafe { create_sprite_group(if side == 0 { 0 } else { 2 }, 0, 0) };
             assert_ne!(group, 0);
-            wr32(group + 4, 64 + variation * 37); // the first lands on a 32 pixel column
+            wr32(group + 4, 60 + variation * 37);
             wr32(group + 8, 70 + variation * 11);
             group
         }
