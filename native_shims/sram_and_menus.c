@@ -64,21 +64,7 @@ extern void RequestWindowRefresh(void);
 extern void SetSpriteAnimation(u32, u8) asm("func_08094564");
 extern u8 *DrawWindowText(uintptr_t, u8 *) asm("func_08097DA8");
 
-void DrawAppendedWindowTextItem(uintptr_t win) asm("func_0809885C");
-void DrawAppendedWindowTextItem(uintptr_t win) {
-    if (!win) return;
-    u8 slot = *(u8 *)GBA_PTR(win + 19u);
-    u8 item_index = *(u8 *)GBA_PTR(0x0200E6C4u + slot);
-    u8 top_item = *(u8 *)GBA_PTR(win + 20u);
-    s32 vis_rows = ((s32)*(u16 *)GBA_PTR(win + 10u) - 2) >> 1;
-    if (item_index >= top_item && (s32)item_index < (s32)top_item + vis_rows) {
-        u8 blk_off = *(u8 *)GBA_PTR(0x0200DE90u + (u32)slot * 0xD2u + item_index);
-        u8 *text = (u8 *)GBA_PTR(0x0200E6CEu + (u32)slot * 0x1E5Au + (u32)blk_off * 0x25u);
-        DrawWindowText(win, text);
-        *(s16 *)GBA_PTR(win + 12u) = 0;
-        *(u16 *)GBA_PTR(win + 14u) += 2u;
-    }
-}
+extern void DrawAppendedWindowTextItem(uintptr_t window) asm("func_0809885C");
 extern void YieldTaskForUpdates(s32) asm("func_080ED17C");
 extern void RecalculateZoidStats(void *, s32) asm("func_080E5880");
 extern void RunPlayerNameEntry(u8 save_after_confirmation) asm("func_0809CC94");
@@ -691,52 +677,6 @@ s32 TransferSaveBlock(u32 transfer_mode, u32 block_index) {
 /* --------------------------------------------------------------------------
  * 2. Shift-JIS Font Glyph Expander (32-bit ROM pointer at 0x087A0A98)
  * -------------------------------------------------------------------------- */
-s32 ExpandShiftJisGlyphTiles(s32 character_code, s32 text_color, s16 *top_tile, s16 *bottom_tile) asm("func_08097A2C");
-s32 ExpandShiftJisGlyphTiles(s32 character_code, s32 text_color, s16 *top_tile, s16 *bottom_tile) {
-    u32 code = (u16)character_code;
-    u32 color_variant = (u8)(ModuloUnsigned32((u8)text_color, 3u) + 1u);
-    u32 ranges_addr = 0x087A0A98u;
-    u32 range_idx = 0;
-
-    for (; range_idx < 22u; range_idx++) {
-        u8 *entry = (u8 *)GBA_PTR(ranges_addr + range_idx * 8u);
-        u16 first = *(u16 *)entry;
-        u8 count = entry[2];
-        if (first <= code && (s32)(first + count) > (s32)code) {
-            break;
-        }
-    }
-    if (range_idx == 22u) {
-        range_idx = 0;
-        code = 0x81A0u;
-    }
-
-    u8 *entry = (u8 *)GBA_PTR(ranges_addr + range_idx * 8u);
-    u32 glyphs_base = *(u32 *)(entry + 4);
-    if (glyphs_base < GBA_ROM_BASE) {
-        return 0;
-    }
-    u8 *glyph_pixels = (u8 *)GBA_PTR(glyphs_base + ((code - *(u16 *)entry) << 5));
-
-    u32 c0 = color_variant << 2;
-    u32 c1 = color_variant << 4;
-    u32 c2 = color_variant << 6;
-    u32 c3 = color_variant << 8;
-
-    s16 *outputs[2] = { top_tile, bottom_tile };
-    for (int tile = 0; tile < 2; tile++) {
-        s16 *dst = outputs[tile];
-        for (int i = 0; i < 16; i++) {
-            u32 val = *glyph_pixels++;
-            u32 packed = (val & 0x03u) | c0;
-            packed |= ((val & 0x0Cu) | c1) << 2;
-            packed |= ((val & 0x30u) | c2) << 4;
-            packed |= ((val & 0xC0u) | c3) << 6;
-            *dst++ = (s16)(u16)packed;
-        }
-    }
-    return 1;
-}
 
 /* --------------------------------------------------------------------------
  * 3. Title Menu Particle Emitter & Title Menu Mode
@@ -798,47 +738,6 @@ extern void DrawAppendedWindowTextItem(uintptr_t window) asm("func_0809885C");
 
 extern u8 CountEncodedTextGlyphs(uintptr_t data) asm("func_08098B58");
 
-void ReplaceWindowTextItem(s32 window_id, s32 item_index, u8 *text) asm("func_080989EC");
-void ReplaceWindowTextItem(s32 window_id, s32 item_index, u8 *text) {
-    u8 wid = (u8)window_id;
-    u8 idx = (u8)item_index;
-    u8 *blk_offs = (u8 *)GBA_PTR(0x0200DE90u + (u32)wid * 0xD2u);
-    u8 *blks = (u8 *)GBA_PTR(0x0200E6CEu + (u32)wid * 0x1E5Au);
-    u8 *dst = blks + (u32)blk_offs[idx] * 0x25u;
-    u32 len = 0u;
-    while (text[0] != 0u) {
-        u8 ch = text[0];
-        dst[len++] = *text++;
-        if (ch == 1u) {
-            dst[len++] = *text++;
-        }
-    }
-    dst[len] = 0u;
-    uintptr_t win = GetWindow(wid);
-    if (win) {
-        u8 top_item = *(u8 *)GBA_PTR(win + 20u);
-        s32 vis_rows = ((s32)*(u16 *)GBA_PTR(win + 10u) - 2) >> 1;
-        if (idx >= top_item && (s32)idx < (s32)top_item + vis_rows) {
-            s16 saved_col = *(s16 *)GBA_PTR(win + 12u);
-            s16 saved_row = *(s16 *)GBA_PTR(win + 14u);
-            *(s16 *)GBA_PTR(win + 12u) = 0;
-            *(s16 *)GBA_PTR(win + 14u) = (s16)((idx - top_item) * 2);
-            u8 slot = *(u8 *)GBA_PTR(win + 19u);
-            u8 *item_txt = (u8 *)GBA_PTR(0x0200E6CEu + (u32)slot * 0x1E5Au +
-                (u32)*(u8 *)GBA_PTR(0x0200DE90u + (u32)slot * 0xD2u + idx) * 0x25u);
-            DrawWindowText(win, item_txt);
-            u8 glyphs = CountEncodedTextGlyphs((uintptr_t)item_txt);
-            u16 ww = *(u16 *)GBA_PTR(win + 8u);
-            while ((s32)glyphs < (s32)ww - 2) {
-                DrawWindowText(win, (u8 *)GBA_PTR(0x080ED940u));
-                glyphs++;
-            }
-            *(s16 *)GBA_PTR(win + 12u) = saved_col;
-            *(s16 *)GBA_PTR(win + 14u) = saved_row;
-            *(u32 *)GBA_PTR(win) |= 2u;
-        }
-    }
-}
 
 void DestroyScrollingTextWindowArrows(void) asm("func_080E2F30");
 void DestroyScrollingTextWindowArrows(void) {
@@ -847,71 +746,8 @@ void DestroyScrollingTextWindowArrows(void) {
     if (arrows[1]) DestroySprite(arrows[1]);
 }
 
-void ClearWindowTextList(u8 window_id) asm("func_08098834");
-void ClearWindowTextList(u8 window_id) {
-    u8 *item_counts = (u8 *)GBA_PTR(0x0200E6C4u);
-    u8 *block_offsets = (u8 *)GBA_PTR(0x0200DE90u);
-    item_counts[window_id] = 0;
-    block_offsets[(u32)window_id * 210u] = 0;
-    ClearWindow(window_id);
-}
 
-void PrintWindowTextAt(uintptr_t text, u8 text_color, u8 window_id, u16 column, u16 row) asm("func_080981F0");
-void PrintWindowTextAt(uintptr_t text, u8 text_color, u8 window_id, u16 column, u16 row) {
-    uintptr_t window = GetWindow(window_id);
-    if (!window) {
-        return;
-    }
-    *(u16 *)GBA_PTR(window + 0x0Cu) = column;
-    *(u16 *)GBA_PTR(window + 0x0Eu) = row;
-    *(u8 *)GBA_PTR(window + 0x12u) = text_color;
-    DrawWindowText(window, (u8 *)text);
-    *(s32 *)GBA_PTR(window) |= 2; /* WINDOW_FLAG_TILEMAP_DIRTY */
-    BringWindowToFront(window_id);
-}
 
-void AppendWindowTextItem(s32 window_id, u8 *text) asm("func_080988C8");
-void AppendWindowTextItem(s32 window_id, u8 *text) {
-    u8 *block_offsets = (u8 *)GBA_PTR(0x0200DE90u);
-    u8 *item_counts = (u8 *)GBA_PTR(0x0200E6C4u);
-    u8 *text_blocks = (u8 *)GBA_PTR(0x0200E6CEu);
-    u8 wid = (u8)window_id;
-    u8 byte_count = 0;
-    u32 lookup_bank_offset = (u32)wid * 210u;
-    u32 text_bank_offset = (u32)wid * (210u * 37u);
-    u8 *cursor = text;
-
-    if (*cursor != 0) {
-        do {
-            u32 lookup_idx = (u32)item_counts[wid] + lookup_bank_offset;
-            u32 dst = (u32)block_offsets[lookup_idx] * 37u + byte_count + text_bank_offset;
-            text_blocks[dst] = *cursor;
-            if (*cursor == 1 || *cursor == 2) {
-                cursor++;
-                byte_count++;
-                dst = (u32)block_offsets[lookup_idx] * 37u + byte_count + text_bank_offset;
-                text_blocks[dst] = *cursor;
-            }
-            cursor++;
-            byte_count++;
-        } while (*cursor != 0);
-    }
-
-    u32 cur_idx = item_counts[wid];
-    u32 lookup_idx = cur_idx + lookup_bank_offset;
-    u32 dst = (u32)block_offsets[lookup_idx] * 37u + byte_count + text_bank_offset;
-    text_blocks[dst] = 0;
-
-    u8 advance = (byte_count <= 0x24u) ? 1u : 2u;
-    block_offsets[lookup_idx + 1u] = (u8)(block_offsets[lookup_idx] + advance);
-
-    uintptr_t window = GetWindow(wid);
-    DrawAppendedWindowTextItem(window);
-    item_counts[wid] += 1;
-    if (window) {
-        *(s32 *)GBA_PTR(window) |= 2;
-    }
-}
 
 void RunTitleMenu(void) asm("func_0809BB74");
 void RunTitleMenu(void) {

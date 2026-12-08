@@ -10980,6 +10980,247 @@ mod tests {
             assert!(failures.is_empty(), "{} failures, first: {:#?}", failures.len(), &failures[..failures.len().min(8)]);
         }
 
+        mod window_ui {
+            unsafe extern "C" {
+                #[link_name = "func_08096FBC"]
+                pub fn initialize(bg: i32, cb: i32, text: i32, count: i32, frame: i32, sb: i32, pal: i32, control: i32, cursor: i32, cursor_pal: i32);
+                #[link_name = "func_080971AC"]
+                pub fn bring_to_front(id: u8);
+                #[link_name = "func_08097240"]
+                pub fn send_to_back(id: u8);
+                #[link_name = "func_080972C8"]
+                pub fn request_refresh();
+                #[link_name = "func_080972D4"]
+                pub fn refresh();
+                #[link_name = "func_080979A4"]
+                pub fn find_free_tiles(count: u32, out: usize) -> u32;
+                #[link_name = "func_08097A2C"]
+                pub fn expand_wide_glyph(code: i32, color: i32, top: usize, bottom: usize) -> i32;
+                #[link_name = "func_08097C24"]
+                pub fn expand_glyph(code: i32, color: i32, tile: usize) -> i32;
+                #[link_name = "func_080981F0"]
+                pub fn print_at(text: usize, color: u8, id: u8, column: u16, row: u16);
+                #[link_name = "func_08098248"]
+                pub fn print(text: u32, color: i32, id: i32);
+                #[link_name = "func_08098514"]
+                pub fn open(id: i32, x: i32, y: i32, width: i32, height: i32, flags: i32);
+                #[link_name = "func_080986B4"]
+                pub fn clear(id: i32);
+                #[link_name = "func_08098754"]
+                pub fn close(id: i32);
+                #[link_name = "func_08098834"]
+                pub fn clear_list(id: u8);
+                #[link_name = "func_080988C8"]
+                pub fn append_item(id: i32, text: usize);
+                #[link_name = "func_080989EC"]
+                pub fn replace_item(id: i32, item: i32, text: usize);
+            }
+        }
+
+        const WINDOW_POOL: u32 = 0x0200_A8A0;
+        const TEXT_SCRATCH: u32 = 0x0203_F000;
+
+        fn random_from(seed: u32) -> impl FnMut(u32) -> u32 {
+            let mut state = seed.wrapping_mul(2_654_435_761).wrapping_add(7);
+            move |limit| {
+                state = state.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+                (state >> 16) % limit
+            }
+        }
+
+        fn initialize_windows(args: [i32; 10]) {
+            let [a, b, c, d, e, f, g, h, i, j] = args;
+            // the fills read locals, which the copy shims only follow inside GBA memory
+            on_game_stack(&|| unsafe { window_ui::initialize(a, b, c, d, e, f, g, h, i, j) });
+        }
+
+        #[test]
+        fn window_setup_and_tile_allocation_match_the_rom() {
+            let Some(_guard) = setup() else { return };
+            for (case, args) in [
+                [0, 2, 1, 0x1FF, 0x200, 31, 15, 0, 0x3F0, 15],
+                [1, 2, 0x80, 0x340, 0x3C0, 2, 14, 0, 0x3E6, 15],
+                [3, 3, 0, 0x1C0, 0x1C0, 1, 14, 0x4000, 0x3E6, 3],
+            ].into_iter().enumerate() {
+                for i in 0..0x2000 {
+                    wr8(0x0200_A880 + i, 0x5A);
+                }
+                for i in 0..32 {
+                    wr8(0x0300_0054 + i, 0x5A); // background scroll positions
+                }
+                let c = move || initialize_windows(args);
+                let words: Vec<u32> = args.iter().map(|&a| a as u32).collect();
+                assert_eq!(compare_with_rom(&c, 0x0809_6FBC, &words), None, "setup {case}");
+            }
+            let mut next = random_from(1);
+            for case in 0..300 {
+                for w in 0..32 {
+                    // mostly taken, so that a search runs a long way
+                    let bits = [0xFFFF_FFFF, 0xFFFF_FFFF, 0, 0x7FFF_FFFF, 0xF0F0_F0F0, 1][next(6) as usize];
+                    wr32(0x0200_DD90 + w * 4, bits);
+                }
+                wr32(0x0202_1658, [0x40, 0x200, 0x400][next(3) as usize]);
+                let count = next(9);
+                let before = capture_memory();
+                let ours = unsafe { window_ui::find_free_tiles(count, TEXT_SCRATCH as usize) };
+                let after = capture_memory();
+                restore_memory(&before);
+                let theirs = run_rom(0x0809_79A4, &[count, TEXT_SCRATCH]);
+                assert_eq!((ours, first_difference(&after, &capture_memory())), (theirs, None), "search {case}");
+            }
+        }
+
+        #[test]
+        fn glyph_expansion_matches_the_rom() {
+            let Some(_guard) = setup() else { return };
+            let mut codes: Vec<u32> = (0..22).flat_map(|r| {
+                let entry = 0x087A_0A98 + r * 8;
+                let first = u32::from(rd16(entry));
+                [first.wrapping_sub(1), first, (first + u32::from(rd8(entry + 2))).wrapping_sub(1), first + u32::from(rd8(entry + 2))]
+            }).collect();
+            codes.extend([0, 0x20, 0x8140, 0x829F, 0xFFFF]);
+            let tiles = (TEXT_SCRATCH, TEXT_SCRATCH + 0x40);
+            let mut check = |rom: u32, args: &[u32], c: &dyn Fn() -> i32| {
+                for i in 0..0x80 {
+                    wr8(TEXT_SCRATCH + i, 0xAA);
+                }
+                let before = capture_memory();
+                let ours = c();
+                let after = capture_memory();
+                restore_memory(&before);
+                let theirs = run_rom(rom, args);
+                assert_eq!((ours as u32, first_difference(&after, &capture_memory())), (theirs, None), "{rom:#x} {args:x?}");
+            };
+            for color in 0..7i32 {
+                for &code in &codes {
+                    let c = || unsafe { window_ui::expand_wide_glyph(code as i32, color, tiles.0 as usize, tiles.1 as usize) };
+                    check(0x0809_7A2C, &[code, color as u32, tiles.0, tiles.1], &c);
+                }
+                for code in 0..256u32 {
+                    let c = || unsafe { window_ui::expand_glyph(code as i32, color, tiles.0 as usize) };
+                    check(0x0809_7C24, &[code, color as u32, tiles.0], &c);
+                }
+            }
+        }
+
+        /// A string with the controls the game uses, at `address`.
+        fn random_text(next: &mut impl FnMut(u32) -> u32, address: u32, list_item: bool) {
+            let mut bytes = Vec::new();
+            let long = list_item && next(5) == 0;
+            for _ in 0..next(if long { 44 } else { 24 }) {
+                match next(14) {
+                    0 => bytes.extend([1, 1 + next(3) as u8]),
+                    1 if !list_item => bytes.push(10),
+                    2..=4 => bytes.extend([0x82, 0x4F + next(0x40) as u8]),
+                    5 => bytes.extend([0x81, 0x40 + next(0x30) as u8]),
+                    6 => bytes.push(b' '),
+                    _ => bytes.push(0x21 + next(0x5E) as u8),
+                }
+            }
+            bytes.push(0);
+            for (i, &b) in bytes.iter().enumerate() {
+                wr8(address + i as u32, b);
+            }
+        }
+
+        #[test]
+        fn window_operations_match_the_rom() {
+            let Some(_guard) = setup() else { return };
+            let mut failures: std::collections::BTreeMap<&str, String> = Default::default();
+            for session in 0..40u32 {
+                let mut next = random_from(session + 100);
+                for i in 0..0x16000 {
+                    wr8(0x0200_A880 + i, 0);
+                }
+                initialize_windows([0, 2, 1, 0x1FF, 0x200, 31, 15, 0, 0x3F0, 15]);
+                let mut items = [0u32; 10];
+                let mut open = [false; 10];
+                for step in 0..60 {
+                    let id = next(4);
+                    let slot = id as usize;
+                    random_text(&mut next, TEXT_SCRATCH, false);
+                    let color = next(3);
+                    let (column, row) = (next(6), next(4));
+                    let kind = if open[slot] { next(12) } else { 0 };
+                    let item = if items[slot] > 0 { next(items[slot]) } else { 0 };
+                    let flags = [0u32, 0x40, 0x80, 0xC0][next(4) as usize];
+                    let (x, y, w, h) = (next(10), 2 + next(8), 8 + next(12), 4 + 2 * next(4));
+                    let (name, rom, args): (&str, u32, Vec<u32>) = match kind {
+                        0 => ("open", 0x0809_8514, vec![id, x, y, w, h, flags]),
+                        1 => ("clear", 0x0809_86B4, vec![id]),
+                        2 => ("close", 0x0809_8754, vec![id]),
+                        3 => ("print", 0x0809_8248, vec![TEXT_SCRATCH, color, id]),
+                        4 => ("print_at", 0x0809_81F0, vec![TEXT_SCRATCH, color, id, column, row]),
+                        5 => ("front", 0x0809_71AC, vec![id]),
+                        6 => ("back", 0x0809_7240, vec![id]),
+                        7 => ("request", 0x0809_72C8, vec![]),
+                        8 => ("refresh", 0x0809_72D4, vec![]),
+                        9 if items[slot] < 12 => {
+                            random_text(&mut next, TEXT_SCRATCH, true);
+                            ("append", 0x0809_88C8, vec![id, TEXT_SCRATCH])
+                        }
+                        10 if items[slot] > 0 => {
+                            random_text(&mut next, TEXT_SCRATCH, true);
+                            ("replace", 0x0809_89EC, vec![id, item, TEXT_SCRATCH])
+                        }
+                        11 => ("clear_list", 0x0809_8834, vec![id]),
+                        _ => ("refresh", 0x0809_72D4, vec![]),
+                    };
+                    if name == "refresh" && next(2) == 0 {
+                        // a title tab on one of the windows
+                        let record = WINDOW_POOL + id * 0x4D0;
+                        if open[slot] {
+                            wr32(record, rd32(record) | 8);
+                            wr8(record + 0x18, next(4) as u8);
+                            wr8(record + 0x19, next(3) as u8);
+                            wr8(record + 0x1A, 4 + next(4) as u8);
+                        }
+                    }
+                    // empty the draw queue, which only a frame update would drain
+                    for i in 0..0x100 {
+                        wr8(0x0300_5DE8 + i, 0);
+                    }
+                    if name == "clear_list" {
+                        wr8(0x0200_DE90 + id * 210, next(200) as u8);
+                    }
+                    let a = args.clone();
+                    let c = move || unsafe {
+                        use window_ui as ui;
+                        let v = |i: usize| a[i] as i32;
+                        match rom {
+                            0x0809_8514 => ui::open(v(0), v(1), v(2), v(3), v(4), v(5)),
+                            0x0809_86B4 => ui::clear(v(0)),
+                            0x0809_8754 => ui::close(v(0)),
+                            0x0809_8248 => ui::print(a[0], v(1), v(2)),
+                            0x0809_81F0 => ui::print_at(a[0] as usize, a[1] as u8, a[2] as u8, a[3] as u16, a[4] as u16),
+                            0x0809_71AC => ui::bring_to_front(a[0] as u8),
+                            0x0809_7240 => ui::send_to_back(a[0] as u8),
+                            0x0809_72C8 => ui::request_refresh(),
+                            0x0809_72D4 => ui::refresh(),
+                            0x0809_88C8 => ui::append_item(v(0), a[1] as usize),
+                            0x0809_89EC => ui::replace_item(v(0), v(1), a[2] as usize),
+                            _ => ui::clear_list(a[0] as u8),
+                        }
+                    };
+                    let before = capture_memory();
+                    if let Some(difference) = compare_with_rom(&c, rom, &args) {
+                        failures.entry(name).or_insert(format!("session {session} step {step} args {args:x?}: {difference}"));
+                        // carry on from what the ROM does
+                        restore_memory(&before);
+                        run_rom(rom, &args);
+                    }
+                    match name {
+                        "open" => { open[slot] = true; items[slot] = 0; }
+                        "close" => open[slot] = false,
+                        "append" => items[slot] += 1,
+                        "clear_list" => items[slot] = 0,
+                        _ => {}
+                    }
+                }
+            }
+            assert!(failures.is_empty(), "{failures:#?}");
+        }
+
         #[test]
         fn presenting_battle_results_matches_the_rom() {
             let Some(_guard) = setup() else { return };

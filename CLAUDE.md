@@ -69,6 +69,9 @@ The GBA tolerates reading through a null pilot pointer (protected BIOS memory); 
 - `AddBattleEffect` (`func_080BE65C`) and `RemoveBattleUnitFromTurnOrder` (`func_080C02B4`) are now compiled from the decomp.
 - Linker aliases (`func_08...`) are generated automatically from `source-map.csv` by `build.rs` when the decomp file defines the function; no hand-written wrapper is needed. (`detect_defined_symbol` now skips multi-line `#define` bodies, which previously hid definitions that followed a `do {} while (0)` macro.)
 
+### Windows and menus
+All window and text functions are the decomp's, rewritten as clean C in `ui/` and compared with the ROM (`window_operations_match_the_rom`, `window_setup_and_tile_allocation_match_the_rom`, `glyph_expansion_matches_the_rom`). `ReplaceWindowTextItem` keeps an original quirk that cuts an item short at a colour code. `RunMenuScript` is still the hand-written version in `sram_and_menus.c`, which is therefore not all permanent. Empty the draw queue at `0x03005DE8` between comparisons that redraw: it holds 16 entries and only a frame update drains it.
+
 ## Porting Rules (64-bit Host + C89)
 `build.rs` compiles `DECOMP_M1_SOURCES` with `-std=gnu89` and runs `run_static_porting_checks()` on every build:
 1. **No `sp` / `outgoing[...]` stack pokes:** Update `CreateSprite` (`func_08094484`) and similar calls to pass all arguments directly (9 args for `CreateSprite`).
@@ -85,7 +88,7 @@ cargo test
 ```
 - `.cargo/config.toml` sets `ZOIDS_STRICT_CALLBACKS = "1"` by default.
 - Speed: tests build the Rust at `opt-level = 1` and the build script at 2, while the C stays at `-O0` in debug builds (`new_c_build` in `build.rs`) and compiles in parallel. Tests share one GBA memory, so they run one at a time under `ENGINE_LOCK`; a slow comparison can split itself over child processes with `shard_across_processes`.
-- `build.rs` must pass `run_static_porting_checks()` with zero warnings, and all 348 tests (`ppu::tests::*`, `ffi::tests::*`, and `ffi::tests::battle_c::*`) must pass.
+- `build.rs` must pass `run_static_porting_checks()` with zero warnings, and all 351 tests (`ppu::tests::*`, `ffi::tests::*`, and `ffi::tests::battle_c::*`) must pass.
 - `ffi::tests::battle_c::*` (in `src/ffi.rs`) call the ported battle C directly through FFI by `func_08...` alias and poke/read GBA memory at its real fixed addresses (RAM, ROM, sprites). When you port a function, add tests there; a good check is to mutate the C and confirm a test fails (beware equivalent mutants). They `return` early if no ROM is loaded, so a missing `ZoidsLegacy.gba` makes them pass vacuously.
 - Known open question: `AddBattleEffect`'s slot scan can reach index 32 (one past `effects[]`) because it wraps only when `slot > 0x1F`; the C matches the m2c output but is untested for a full table.
 
