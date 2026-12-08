@@ -10790,6 +10790,72 @@ mod tests {
         }
 
         #[test]
+        fn partner_effects_match_the_rom() {
+            unsafe extern "C" {
+                #[link_name = "func_080EA408"]
+                fn apply_partner_effects(side: u8, slot: u8);
+            }
+            let Some(_guard) = setup() else { return };
+            let mut failures = Vec::new();
+            // every partner effect alone, then mixtures
+            for case in 0..90u32 {
+                stage_battle_rewards(case);
+                let (side, slot) = (case % 2, case % 6);
+                let unit = unit_addr(side, slot);
+                for kind in 0..10 {
+                    wr8(unit + 0xBA + kind, 0);
+                    wr16(unit + 0xC4 + kind * 2, 0);
+                }
+                if case < 50 {
+                    wr8(unit + 0xBA, (case % 25 + 1) as u8);
+                } else {
+                    for kind in 0..10 {
+                        wr8(unit + 0xBA + kind, ((case * 7 + kind * 11) % 26) as u8);
+                    }
+                }
+                wr16(unit + 176 + 42, [15, 25, 0, 200][(case / 3 % 4) as usize]);
+                for i in 0..6 {
+                    let ally = unit_addr(side, i);
+                    wr8(ally, [25, 5, 11, 64, 17, 113][((case + i) % 6) as usize]);
+                    // a pilot good enough for the Zoid, with a partner
+                    wr8(ally + 0x70 + 0x30, 99);
+                    wr8(ally + 0x70 + 0x31, (case % 9 != 8) as u8);
+                    wr16(ally + 6, if (case + i) % 3 == 0 { 9000 } else { 10 + i as u16 });
+                    wr16(ally + 8, if case % 4 == 0 { 900 } else { 2 });
+                    if i != slot && (case + i) % 7 == 0 {
+                        wr16(ally + 4, 8); // destroyed
+                    }
+                    // an enemy for the war cry
+                    wr16(unit_addr(side ^ 1, i) + 4, if i == (case % 5) || i == 5 { 0 } else { 8 });
+                    wr8(unit_addr(side ^ 1, i), 3);
+                    wr8(BATTLE_STATE + 0x27A8 + i, i as u8);
+                }
+                wr8(BATTLE_STATE + 0xA07E + side * 4, [0, 100, 128, 255][(case % 4) as usize]);
+                // the recovery field's owner, still hurt after its own healing
+                if case % 25 == 11 {
+                    wr16(unit + 176 + 42, 15);
+                    wr16(unit + 6, 10);
+                }
+                // already marked, already shielded, already with extra turns
+                if case % 50 >= 25 {
+                    add(side as i32, slot as i32, -1, 0, 0, 1, 23, 0, 0, 0);
+                }
+                if case % 3 == 0 {
+                    add(side as i32, slot as i32, -1, 0, 0, 1, 21, 40, 0, 0);
+                }
+                if case % 5 == 0 {
+                    add(side as i32, slot as i32, -1, 0, 0, 1, 28, 1, 0, 0);
+                }
+                let run = || unsafe { apply_partner_effects(side as u8, slot as u8) };
+                failures.extend(compare_with_rom(&run, 0x080E_A408, &[side, slot]).map(|d| format!("case {case}: {d}")));
+                // and again, as on the unit's next turn
+                run();
+                failures.extend(compare_with_rom(&run, 0x080E_A408, &[side, slot]).map(|d| format!("case {case} again: {d}")));
+            }
+            assert!(failures.is_empty(), "{} failures, first: {:#?}", failures.len(), &failures[..failures.len().min(8)]);
+        }
+
+        #[test]
         fn presenting_battle_results_matches_the_rom() {
             let Some(_guard) = setup() else { return };
             let mut destroyed = 0;
