@@ -9262,6 +9262,12 @@ mod tests {
             wr32(0x0300_0054, 0);
             wr32(0x0300_0058, [0u32, 0x0800, 0xFFFF_F700][variation as usize % 3]);
             wr32(SHIELD_SPRITE, 0);
+            wr32(0x0300_0064, 0);
+            wr32(0x0300_0068, 0);
+            wr32(0x0203_4034, 0);
+            wr32(0x0300_0058, 0);
+            wr32(0x0203_3F50, 0x0203_FF80); // the sprite the column effects make see through
+            for i in 0..0x30 { wr8(0x0203_FF80 + i, 0); }
             let group = unsafe { create_sprite_group(if side == 0 { 0 } else { 2 }, 0, 0) };
             assert_ne!(group, 0);
             wr32(group + 4, 60 + variation * 37);
@@ -9309,13 +9315,23 @@ mod tests {
                     for frame in 0..300u32 {
                         before_last.clone_from(&images[1]);
                         let state = rd32(group + 0x8C);
+                        // the ground scrolls away from the attacker, carrying off anything stuck in it
+                        let scroll = if side == 0 { -0x800 } else { 0x800 };
+                        let scroll_ground = move || {
+                            // ground x and y, then the camera's x and y
+                            for (address, step) in [(0x0300_0064, scroll), (0x0300_0068, 0x300), (0x0203_4034, scroll / 2), (0x0300_0058, 0x180)] {
+                                wr32(address, rd32(address).wrapping_add_signed(step));
+                            }
+                        };
                         // as in a game update: drop dead sprites from the group, run it, then the sprites
                         let difference = lockstep(&mut images, kind * 1000 + frame, &|| unsafe {
+                            scroll_ground();
                             update_sprite_groups();
                             f(group as u64);
                             update_scanline_window();
                             update_sprites_and_build_oam();
                         }, &|| {
+                            scroll_ground();
                             run_rom(0x0809_5154, &[]);
                             run_rom(update, &[group]);
                             unsafe {
@@ -9367,7 +9383,7 @@ mod tests {
             }
             restore_memory(&vec![0u8; capture_memory().len()]);
             assert!(failures.is_empty(), "{} differ:\n{}", failures.len(), failures.join("\n"));
-            assert_eq!(compared.len(), 202, "functions compared");
+            assert_eq!(compared.len(), 226, "functions compared");
             assert!(frames > 2000, "only {frames} frames compared");
         }
 
