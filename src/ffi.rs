@@ -11748,6 +11748,106 @@ mod tests {
             assert!(results[0] > 5 && results[1] > 5, "{results:?}");
         }
 
+        /// A shop's frames: B backs out of everything once the script runs out, and
+        /// fades finish after a few frames.
+        extern "C" fn shop_update() {
+            menu_update();
+            let n = UPDATE_TRACE.lock().unwrap().len();
+            if n >= MENU_KEY_SCRIPT.lock().unwrap().len() {
+                let key = if n % 2 == 0 { 2 } else { 0 };
+                wr16(0x0300_000C, key);
+                wr16(0x0300_000E, key);
+                wr16(0x0300_6034, key);
+            }
+            if n % 5 == 0 {
+                wr8(0x0300_5F70, 0);
+            }
+        }
+
+        struct ShopHost;
+        impl crate::thumb::Host for ShopHost {
+            fn call(&mut self, address: u32, args: [u32; 4]) -> Option<u32> {
+                if address == 0x080E_D17C {
+                    shop_update();
+                    return Some(0);
+                }
+                MenuHost.call(address, args)
+            }
+            fn call_with_stack(&mut self, address: u32, args: [u32; 4], sp: u32) -> Option<u32> {
+                if address == 0x080E_D17C {
+                    return self.call(address, args);
+                }
+                MenuHost.call_with_stack(address, args, sp)
+            }
+            fn call_pointer(&mut self, target: u32, args: [u32; 4]) -> u32 {
+                RomHost.call_pointer(target, args)
+            }
+        }
+
+        fn compare_shop(c: &dyn Fn(), address: u32, what: &str) -> Option<String> {
+            let rom = || {
+                crate::thumb::Cpu::call(address, &[], &mut ShopHost);
+            };
+            compare_runs(shop_update, c, &rom, what)
+        }
+
+        /// Menu keys that mostly confirm and move down, so trades go through.
+        fn shopping_keys(next: &mut impl FnMut(u32) -> u32) {
+            let mut keys = Vec::new();
+            while keys.len() < 500 {
+                let key = [1, 1, 1, 1, 1, 0x80, 0x80, 0x40, 0x10, 0x20, 2, 0x100, 0x200, 0][next(14) as usize];
+                let frames = [1, 1, 1, 2, 20][next(5) as usize];
+                keys.extend(std::iter::repeat(key).take(frames));
+                keys.push(0);
+            }
+            *MENU_KEY_SCRIPT.lock().unwrap() = keys;
+        }
+
+        #[test]
+        fn item_shop_matches_the_rom() {
+            let Some(_guard) = setup() else { return };
+            unsafe extern "C" {
+                #[link_name = "func_080B68F8"]
+                fn run_item_shop();
+            }
+            let mut failures: Vec<String> = Vec::new();
+            let mut next = random_from(1400);
+            let mut spent = 0;
+            let mut earned = 0;
+            for case in 0..60u32 {
+                stage_menus(case);
+                wr32(0x0202_1690, 5);
+                wr8(0x0203_2B98, next(12) as u8);
+                let money = [0, 50, 3000, 100_000, 9_999_999][next(5) as usize];
+                wr32(0x0202_82E8, money);
+                for item in 0..16 {
+                    let held = if case % 7 == 0 { 0 } else { [0, 0, 1, 2, 50, 99][next(6) as usize] };
+                    wr8(0x0202_17F4 + item, held);
+                }
+                shopping_keys(&mut next);
+                wr8(0x0203_0664, next(3) as u8);
+                if case % 10 == 1 {
+                    // sell the only item held
+                    for item in 0..16 {
+                        wr8(0x0202_17F4 + item, u8::from(item == 3));
+                    }
+                    let mut keys = vec![0, 0];
+                    for key in [0x80, 1, 1, 1, 1, 1] {
+                        keys.extend([key, 0, 0, 0]);
+                    }
+                    *MENU_KEY_SCRIPT.lock().unwrap() = keys;
+                }
+                let c = || unsafe { run_item_shop() };
+                failures.extend(compare_shop(&c, 0x080B_68F8, &format!("case {case}")));
+                let after = rd32(0x0202_82E8);
+                spent += u32::from(after < money);
+                earned += u32::from(after > money);
+                assert!(failures.len() < 4, "{failures:#?}");
+            }
+            assert!(failures.is_empty(), "{failures:#?}");
+            assert!(spent > 5 && earned > 5, "spent {spent}, earned {earned}");
+        }
+
         #[test]
         fn presenting_battle_results_matches_the_rom() {
             let Some(_guard) = setup() else { return };
