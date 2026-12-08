@@ -255,8 +255,18 @@ void RunScheduledTasks(void) {
     }
 }
 
+static void (*g_test_yield_hook)(void);
+
+/* Lets a test play a game update whenever code outside a task waits for one. */
+void native_test_set_yield_hook(void (*hook)(void)) {
+    g_test_yield_hook = hook;
+}
+
 void YieldTaskForUpdates(s32 updates) {
     if (g_current_slot < 0 || g_current_slot >= NATIVE_TASK_CONTEXT_COUNT) {
+        if (g_test_yield_hook) {
+            g_test_yield_hook();
+        }
         return;
     }
     struct NativeTaskContext *contexts = (struct NativeTaskContext *)GBA_PTR(TASK_CONTEXTS_ADDR);

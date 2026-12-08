@@ -524,6 +524,67 @@ mod tests {
                 (side_hp(0), side_hp(8)));
     }
 
+    /// Starts a battle and presses A until the battle is left, with the six units from
+    /// `first_unit` kept at no more than `hp` once the first attack is under way.
+    /// Returns the phases passed through and the final game mode.
+    fn play_battle_until_it_ends(first_unit: u32, hp: u16) -> (Vec<u32>, u32) {
+        unsafe {
+            initialize_new_game_player_state();
+            let z_slot = add_player_zoid_with_pilot(1, 0, 1);
+            assign_zoid_to_player_team(0, z_slot);
+            set_ewram_u8(0x0203_0664, 1);
+            set_ewram_u32(0x0203_0558, 0xFF00);
+            set_ewram_u32(0x0202_1690, 9);
+        }
+        tick_idle(5);
+        unsafe {
+            set_ewram_u8(0x0203_0664, 2);
+            set_ewram_u32(0x0203_0558, 0);
+        }
+        let mut phases = Vec::new();
+        let mut attacked = false;
+        for _ in 0..1500 {
+            pulse_key(KEY_A, 2, 14);
+            attacked |= game_mode() == 10;
+            for unit in (first_unit..first_unit + 6).filter(|_| attacked) {
+                let address = 0x0203_4B4C + unit * 0x270 + 6;
+                if ewram_u16(address) > hp {
+                    unsafe { set_ewram_u8(address, hp as u8); set_ewram_u8(address + 1, 0) };
+                }
+            }
+            let phase = ewram_u32(0x0203_0558);
+            if phases.last() != Some(&phase) {
+                phases.push(phase);
+            }
+            if game_mode() != 9 && game_mode() != 10 {
+                break;
+            }
+        }
+        (phases, game_mode())
+    }
+
+    #[test]
+    fn headless_battle_ends_in_victory_when_the_enemy_is_destroyed() {
+        let _guard = ENGINE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        init_at_idle();
+        if !is_rom_loaded() {
+            return;
+        }
+        let (phases, mode) = play_battle_until_it_ends(8, 0);
+        assert!(phases.contains(&0x7000) && mode != 9 && mode != 10, "mode {mode}, phases {phases:x?}");
+    }
+
+    #[test]
+    fn headless_battle_ends_in_defeat_when_the_team_is_destroyed() {
+        let _guard = ENGINE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        init_at_idle();
+        if !is_rom_loaded() {
+            return;
+        }
+        let (phases, mode) = play_battle_until_it_ends(0, 1);
+        assert!(phases.contains(&0x6000) && mode != 9 && mode != 10, "mode {mode}, phases {phases:x?}");
+    }
+
     #[test]
     fn headless_battle_command_list_loads_its_button_hints() {
         let _guard = ENGINE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
@@ -9276,6 +9337,18 @@ mod tests {
             fn native_test_song_count() -> u32;
         }
 
+        unsafe extern "C" {
+            #[link_name = "func_080ECD34"]
+            fn bios_lz77_to_vram(source: usize, destination: usize);
+            #[link_name = "func_080ECD28"]
+            fn bios_cpu_fast_set(source: usize, destination: usize, control: u32);
+            #[link_name = "func_080ECD2C"]
+            fn bios_cpu_set(source: usize, destination: usize, control: u32);
+            #[link_name = "func_080ECD30"]
+            fn bios_div(numerator: i32, denominator: i32) -> i32;
+            #[link_name = "func_080ECD38"]
+            fn bios_lz77_to_wram(source: usize, destination: usize);
+        }
         struct RomHost;
         impl crate::thumb::Host for RomHost {
             fn call(&mut self, address: u32, args: [u32; 4]) -> Option<u32> {
@@ -9286,6 +9359,13 @@ mod tests {
                     // BIOS maths is a software interrupt: both sides use the host's.
                     0x080E_CD24 => return Some(unsafe { bios_arctan2(args[0] as i16, args[1] as i16) } as u32),
                     0x080E_CD3C => return Some(unsafe { bios_sqrt(args[0]) }),
+                    0x080E_CD28 => unsafe { bios_cpu_fast_set(args[0] as usize, args[1] as usize, args[2]) },
+                    0x080E_CD2C => unsafe { bios_cpu_set(args[0] as usize, args[1] as usize, args[2]) },
+                    0x080E_CD30 => return Some(unsafe { bios_div(args[0] as i32, args[1] as i32) } as u32),
+                    0x080E_CD34 => unsafe { bios_lz77_to_vram(args[0] as usize, args[1] as usize) },
+                    0x080E_CD38 => unsafe { bios_lz77_to_wram(args[0] as usize, args[1] as usize) },
+                    // a wait for the next update: play one
+                    0x080E_D17C => rom_update(),
                     _ => return None,
                 }
                 Some(0)
@@ -9592,6 +9672,278 @@ mod tests {
                     _ => (before & !0x8200, 0, 0),
                 };
                 assert_eq!((rd16(0x0400_0000), rd16(0x0400_0050), rd16(0x0300_004E)), expected, "line {line}");
+            }
+        }
+
+        unsafe extern "C" {
+            #[link_name = "func_080C9EE0"]
+            pub(super) fn reset_popup_slots();
+        }
+
+        /// Memory after each update a long running function waited for.
+        static UPDATE_TRACE: std::sync::Mutex<Vec<(u64, u64)>> = std::sync::Mutex::new(Vec::new());
+
+        fn trace_update() {
+            use std::hash::{Hash, Hasher};
+            let image = capture_memory();
+            let mut hash = std::collections::hash_map::DefaultHasher::new();
+            image.hash(&mut hash);
+            let songs = unsafe { (native_test_song_count() as u64) << 32 | native_test_last_song() as u32 as u64 };
+            let mut trace = UPDATE_TRACE.lock().unwrap();
+            trace.push((hash.finish(), songs));
+            assert!(trace.len() < 20_000, "the function never finished waiting");
+        }
+
+        /// One game update, as the main loop runs it, using the host's code.
+        extern "C" fn host_update() {
+            wr8(0x0203_2F62, 1); // the camera arrives
+            unsafe {
+                update_sprite_groups();
+                update_sprites_and_build_oam();
+            }
+            trace_update();
+        }
+
+        /// The same update running the ROM's group callbacks.
+        fn rom_update() {
+            wr8(0x0203_2F62, 1);
+            crate::thumb::Cpu::call_on_stack(crate::thumb::STACK_TOP - 0x600, 0x0809_5154, &[], &mut RomHost);
+            unsafe { update_sprites_and_build_oam() };
+            trace_update();
+        }
+
+        const KIND_COUNT: u32 = 40;
+
+        /// A battle with results queued for both sides. `seed` moves the effect kinds,
+        /// outcomes and casualties around.
+        fn stage_battle_results(seed: u32) {
+            const QUEUES: u32 = BATTLE_STATE + 0x7C28;
+            for offset in 0..0xA200 {
+                wr8(BATTLE_STATE + offset, 0);
+            }
+            for side in 0..2u32 {
+                for slot in 0..6u32 {
+                    let unit = unit_addr(side, slot);
+                    wr8(unit, (1 + side * 6 + slot) as u8);
+                    // some enemies cannot be salvaged
+                    wr16(unit + 4, if slot == 2 { 0x40 } else { 0 });
+                    let falls = (seed + side + slot) % 4 == 0;
+                    wr16(unit + 6, if falls { 0 } else { 100 });
+                    wr32(unit + 0x268, 100 + slot);
+                    wr32(unit + 0x26C, 1000 + slot);
+                }
+            }
+            create_sprites();
+            for side in 0..2u32 {
+                wr8(BATTLE_STATE + 0x27BE + side, [46, 47, 48, 0][((seed + side) % 4) as usize]);
+                for slot in 0..6u32 {
+                    let queue = QUEUES + (side * 6 + slot) * 0x304;
+                    if (seed + slot + side) % 7 == 3 {
+                        continue; // nothing happened to this one
+                    }
+                    let outcome = [0x2 | 0x8, 0x2 | 0x10, 0x2, 0x0][((seed / 2 + slot) % 4) as usize];
+                    wr16(queue, 0x1 | if seed % 5 == 4 { 0x2 } else { outcome });
+                    wr16(queue + 2, [5u16, 12_000, 345, 0][((seed + slot) % 4) as usize]);
+                    for index in 0..3u32 {
+                        let gained = queue + 4 + index * 12;
+                        let lost = queue + 0x184 + index * 12;
+                        let kind = (seed * 6 + side * 18 + slot * 3 + index) % KIND_COUNT;
+                        wr16(gained + 4, kind as u16 | if index == 1 { 0x80 } else { 0 });
+                        wr16(gained + 6, (kind as i16 * 3 - 20) as u16);
+                        wr16(lost + 4, ((kind + 7) % KIND_COUNT) as u16);
+                        wr16(lost + 6, (25 - kind as i16 * 2) as u16);
+                    }
+                }
+            }
+            wr8(BATTLE_STATE + 0x27A4, (seed % 2) as u8);
+            // a camera looking down z; every fourth battle has none, so nothing projects
+            for offset in 0..0x64 {
+                wr8(PERSPECTIVE_CAMERA + offset, 0);
+            }
+            for row in 0..3 {
+                wr16(PERSPECTIVE_CAMERA + 0x40 + row * 8, 0x100);
+            }
+            wr32(PERSPECTIVE_CAMERA + 8, 0x8000);
+            wr32(PERSPECTIVE_CAMERA + 0x14, 120);
+            wr32(PERSPECTIVE_CAMERA + 0x18, 80);
+            wr32(PERSPECTIVE_CAMERA + 0x1C, if seed % 4 == 3 { 0 } else { 0x100 });
+            wr32(PERSPECTIVE_CAMERA + 0x60, 0x10_0000);
+        }
+
+        /// Runs the results sequence from the current memory in C and in the ROM,
+        /// comparing memory and sounds at every update.
+        fn compare_presentation(camera_mode: u32, what: &str) {
+            unsafe extern "C" {
+                #[link_name = "func_080C5DB4"]
+                fn present_results(camera_mode: u32);
+                fn native_test_set_yield_hook(hook: Option<extern "C" fn()>);
+            }
+            let start = capture_memory();
+            let mut traces = Vec::new();
+            let mut ends = Vec::new();
+            for rom in [false, true] {
+                restore_memory(&start);
+                unsafe { native_test_reset_song_log() };
+                UPDATE_TRACE.lock().unwrap().clear();
+                if rom {
+                    run_rom(0x080C_5DB4, &[camera_mode]);
+                } else {
+                    unsafe {
+                        native_test_set_yield_hook(Some(host_update));
+                        present_results(camera_mode);
+                        native_test_set_yield_hook(None);
+                    }
+                }
+                trace_update();
+                traces.push(UPDATE_TRACE.lock().unwrap().clone());
+                ends.push(capture_memory());
+            }
+            let first = traces[0].iter().zip(&traces[1]).position(|(a, b)| a != b);
+            assert_eq!(first_difference(&ends[0], &ends[1]), None, "{what}, first differing update {first:?}");
+            assert_eq!((first, traces[0].len()), (None, traces[1].len()), "{what}");
+        }
+
+        #[test]
+        fn presenting_battle_results_matches_the_rom() {
+            let Some(_guard) = setup() else { return };
+            let mut destroyed = 0;
+            for seed in 0..14u32 {
+                stage_battle_results(seed);
+                compare_presentation(seed % 3, &format!("seed {seed}"));
+                destroyed += (0..12u32).filter(|&i| rd16(unit_addr(i / 6, i % 6) + 4) & 8 != 0).count();
+            }
+            assert!(destroyed > 0, "expected some units to be destroyed");
+        }
+
+        /// One unit at a time is hit and falls, under each deck command that needs
+        /// particular units.
+        #[test]
+        fn a_falling_unit_matches_the_rom_in_every_slot() {
+            let Some(_guard) = setup() else { return };
+            for side in 0..2u32 {
+                for slot in 0..6u32 {
+                    let command = 46 + (slot + side) % 3;
+                    for command in [command, 46 + (command - 45) % 3] {
+                        stage_battle_results(0);
+                        for other in 0..12u32 {
+                            wr16(BATTLE_STATE + 0x7C28 + other * 0x304, 0);
+                            wr16(unit_addr(other / 6, other % 6) + 6, 100);
+                        }
+                        wr16(BATTLE_STATE + 0x7C28 + (side * 6 + slot) * 0x304, 1);
+                        wr16(unit_addr(side, slot) + 6, 0);
+                        wr8(BATTLE_STATE + 0x27BE + side, command as u8);
+                        compare_presentation(1, &format!("side {side} slot {slot} command {command}"));
+                    }
+                }
+            }
+        }
+
+        #[test]
+        fn every_battle_popup_matches_the_rom() {
+            let Some(_guard) = setup() else { return };
+            unsafe extern "C" {
+                #[link_name = "func_080CA0AC"]
+                fn start_popup(kind: u32, side: u32, slot: u32, value: i32);
+                #[link_name = "func_080CA140"]
+                fn popups_finished() -> u32;
+                #[link_name = "func_080CA114"]
+                fn clear_popups();
+                #[link_name = "func_080C9F00"]
+                fn load_popup_graphics(side: u32, bank: u32);
+            }
+            let mut failures = Vec::new();
+            for kind in 1..=43u32 {
+                for (side, value) in [(0u32, 37i32), (1, -37), (0, -1), (1, 12_345), (1, 0)] {
+                    // camera on for most; one case where nothing projects
+                    stage_battle_results(if value == 0 { 3 } else { side });
+                    unsafe { reset_popup_slots() };
+                    let slot = (kind + side) % 6;
+                    let start = capture_memory();
+                    let mut images = [start.clone(), start];
+                    let mut difference = lockstep(&mut images, kind, &|| unsafe { start_popup(kind, side, slot, value) }, &|| {
+                        run_rom(0x080C_A0AC, &[kind, side, slot, value as u32]);
+                    });
+                    let mut frame = 0;
+                    while difference.is_none() {
+                        difference = lockstep(&mut images, kind + frame, &|| unsafe {
+                            update_sprite_groups();
+                            update_sprites_and_build_oam();
+                            assert!(popups_finished() <= 1);
+                        }, &|| {
+                            run_rom(0x0809_5154, &[]);
+                            run_rom(0x080C_A140, &[]);
+                            unsafe { update_sprites_and_build_oam() };
+                        });
+                        frame += 1;
+                        restore_memory(&images[0]);
+                        if unsafe { popups_finished() } == 1 {
+                            break;
+                        }
+                        assert!(frame < 300, "popup {kind} never ends");
+                    }
+                    if difference.is_none() {
+                        difference = lockstep(&mut images, kind, &|| unsafe { clear_popups() }, &|| {
+                            run_rom(0x080C_A114, &[]);
+                        });
+                    }
+                    if let Some(d) = difference {
+                        failures.push(format!("popup {kind} side {side} value {value} frame {frame}: {d}"));
+                    }
+                }
+            }
+            assert!(failures.is_empty(), "{} failures, first: {:#?}", failures.len(), &failures[..failures.len().min(8)]);
+
+            for side in 0..2 {
+                for bank in 0..4 {
+                    stage_battle_results(0);
+                    let start = capture_memory();
+                    let mut images = [start.clone(), start];
+                    let difference = lockstep(&mut images, 0, &|| unsafe { load_popup_graphics(side, bank) }, &|| {
+                        run_rom(0x080C_9F00, &[side, bank]);
+                    });
+                    assert_eq!(difference, None, "graphics {bank} side {side}");
+                }
+            }
+        }
+
+        #[test]
+        fn battle_popup_text_matches_the_rom() {
+            let Some(_guard) = setup() else { return };
+            unsafe extern "C" {
+                #[link_name = "func_080C8F48"]
+                fn create_popup_text(text: usize, popup: usize, first_slot: u32);
+                #[link_name = "func_080C8EF4"]
+                fn update_popup_glyph(sprite: usize);
+            }
+            const TEXT: u32 = 0x0203_0564;
+            const GROUP: u32 = 0x0203_C000;
+            stage_battle_results(0);
+            for (i, &c) in b"09AZ+-/<>\xA0%?! a:@[".iter().chain([0u8].iter()).enumerate() {
+                wr8(TEXT + i as u32, c);
+            }
+            for i in 0..0xAC {
+                wr8(GROUP + i, 0);
+            }
+            wr32(GROUP + 4, 100);
+            wr32(GROUP + 8, 60);
+            let start = capture_memory();
+            let mut images = [start.clone(), start];
+            let difference = lockstep(&mut images, 0, &|| unsafe { create_popup_text(TEXT as usize, GROUP as usize, 3) }, &|| {
+                run_rom(0x080C_8F48, &[TEXT, GROUP, 3]);
+            });
+            assert_eq!(difference, None);
+            restore_memory(&images[0]);
+            let glyph = rd32(GROUP + 0xC + 3 * 4);
+            assert_ne!(glyph, 0);
+            let start = capture_memory();
+            let mut images = [start.clone(), start];
+            for update in 0..60 {
+                let difference = lockstep(&mut images, 0, &|| unsafe {
+                    if rd32(glyph) & 1 != 0 { update_popup_glyph(glyph as usize) }
+                }, &|| {
+                    if rd32(glyph) & 1 != 0 { run_rom(0x080C_8EF4, &[glyph]); }
+                });
+                assert_eq!(difference, None, "glyph update {update}");
             }
         }
 

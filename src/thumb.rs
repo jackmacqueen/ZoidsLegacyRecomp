@@ -186,9 +186,14 @@ impl Cpu {
     /// Runs the ROM function at `address` with `args` (the fifth onwards go on
     /// the stack) and returns r0.
     pub fn call(address: u32, args: &[u32], host: &mut dyn Host) -> u32 {
+        Self::call_on_stack(STACK_TOP, address, args, host)
+    }
+
+    /// `call` with its own stack, for running ROM code from inside a host hook.
+    pub fn call_on_stack(stack_top: u32, address: u32, args: &[u32], host: &mut dyn Host) -> u32 {
         let mut cpu = Cpu { r: [0; 16], n: false, z: false, c: false, v: false };
         let stacked = args.len().saturating_sub(4) as u32;
-        let sp = (STACK_TOP - stacked * 4) & !7;
+        let sp = (stack_top - stacked * 4) & !7;
         for (i, &a) in args.iter().enumerate() {
             if i < 4 {
                 cpu.r[i] = a;
