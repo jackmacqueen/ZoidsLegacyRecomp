@@ -10337,14 +10337,15 @@ mod tests {
             }
         }
 
-        struct CommandHost;
+        /// ROM UI calls go to the host, and each wait runs the given update.
+        struct CommandHost(extern "C" fn());
         impl crate::thumb::Host for CommandHost {
             fn call(&mut self, address: u32, args: [u32; 4]) -> Option<u32> {
                 RewardHost.call(address, args)
             }
             fn call_with_stack(&mut self, address: u32, args: [u32; 4], sp: u32) -> Option<u32> {
                 if address == 0x080E_D17C {
-                    command_update();
+                    (self.0)();
                     return Some(0);
                 }
                 RewardHost.call_with_stack(address, args, sp)
@@ -10371,14 +10372,9 @@ mod tests {
         const SCRIPT_SCRATCH: u32 = 0x0203_F800;
         const SCRIPT_CURSOR_SCRATCH: u32 = 0x0203_F8F0;
 
-        /// Runs a script command in C and in the ROM from the current memory, comparing
+        /// Runs code that waits, in C and in the ROM, from the current memory, comparing
         /// memory and sounds at every wait. The C result stays in memory.
-        fn compare_command(rom_address: u32, c: EventCommand, bytes: &[u8], what: &str) -> Option<String> {
-            for (i, &b) in bytes.iter().chain([0u8; 8].iter()).enumerate() {
-                wr8(SCRIPT_SCRATCH + i as u32, b);
-            }
-            wr32(0x0203_14C4, SCRIPT_SCRATCH);
-            wr32(SCRIPT_CURSOR_SCRATCH, SCRIPT_SCRATCH);
+        fn compare_waiting(update: extern "C" fn(), c: &dyn Fn(), rom_address: u32, args: &[u32], what: &str) -> Option<String> {
             // enough for any animation: the fallback generator is not the same twice
             let rolls: Vec<i32> = (0..0x8000u32).map(|i| ((i.wrapping_mul(4_050_377) >> 7) & 0x7FFF) as i32).collect();
             let start = capture_memory();
@@ -10390,13 +10386,12 @@ mod tests {
                 unsafe { native_test_reset_song_log() };
                 script(&rolls);
                 UPDATE_TRACE.lock().unwrap().clear();
-                unsafe { reward_ui::native_test_set_yield_hook(Some(command_update)) };
+                unsafe { reward_ui::native_test_set_yield_hook(Some(update)) };
                 on_game_stack(&|| {
                     if rom {
-                        crate::thumb::Cpu::call(rom_address, &[0, SCRIPT_CURSOR_SCRATCH], &mut CommandHost);
+                        crate::thumb::Cpu::call(rom_address, args, &mut CommandHost(update));
                     } else {
-                        let mut cursor = SCRIPT_SCRATCH as usize as *const u8;
-                        unsafe { c(0, &mut cursor) };
+                        c();
                     }
                 });
                 unsafe { reward_ui::native_test_set_yield_hook(None) };
@@ -10412,6 +10407,19 @@ mod tests {
                 return None;
             }
             Some(format!("{what}: first differing wait {first:?} of {}/{}, end {difference:?}", traces[0].len(), traces[1].len()))
+        }
+
+        fn compare_command(rom_address: u32, c: EventCommand, bytes: &[u8], what: &str) -> Option<String> {
+            for (i, &b) in bytes.iter().chain([0u8; 8].iter()).enumerate() {
+                wr8(SCRIPT_SCRATCH + i as u32, b);
+            }
+            wr32(0x0203_14C4, SCRIPT_SCRATCH);
+            wr32(SCRIPT_CURSOR_SCRATCH, SCRIPT_SCRATCH);
+            let run = || {
+                let mut cursor = SCRIPT_SCRATCH as usize as *const u8;
+                unsafe { c(0, &mut cursor) };
+            };
+            compare_waiting(command_update, &run, rom_address, &[0, SCRIPT_CURSOR_SCRATCH], what)
         }
 
         #[test]
@@ -10537,6 +10545,101 @@ mod tests {
                             }
                         }
                     }
+                }
+            }
+            assert!(failures.is_empty(), "{} failures, first: {:#?}", failures.len(), &failures[..failures.len().min(8)]);
+        }
+
+        /// The screen transition ends after a few waits and the camera a while later.
+        extern "C" fn combination_update() {
+            if ROM_SIDE.load(std::sync::atomic::Ordering::Relaxed) {
+                rom_update();
+            } else {
+                host_update();
+            }
+            let n = UPDATE_TRACE.lock().unwrap().len();
+            assert!(n < 3000, "the animation never finishes");
+            if n >= 24 {
+                wr8(0x0300_5F70, 0);
+            }
+            wr8(0x0203_2F62, (n >= 40) as u8);
+        }
+
+        /// Six units a side, as a battle holds them, with their sprites.
+        fn stage_combination_units(models: [u8; 6]) {
+            for offset in 0..0x2800 {
+                wr8(BATTLE_STATE + offset, 0);
+            }
+            for side in 0..2u32 {
+                for slot in 0..6u32 {
+                    let unit = unit_addr(side, slot);
+                    let model = models[((slot + side) % 6) as usize];
+                    wr8(unit, model);
+                    wr8(unit + 1, (slot % 2) as u8);
+                    if model != 0 {
+                        wr8(unit + 56, rd8(0x087A_FCC4 + u32::from(model) * 56 + 2));
+                    }
+                }
+            }
+            create_sprites();
+            unsafe extern "C" {
+                #[link_name = "func_080BAF2C"]
+                fn configure(model: u8, palette: u8, size: u8, side: u8, unit: u8, x: i32, z: i32);
+            }
+            // on screen, as they are during a battle
+            for side in 0..2u8 {
+                for slot in 0..6u8 {
+                    let unit = unit_addr(u32::from(side), u32::from(slot));
+                    if rd8(unit) != 0 {
+                        unsafe { configure(rd8(unit), rd8(unit + 1), rd8(unit + 56), side, slot, 0, 0) };
+                    }
+                }
+            }
+        }
+
+        #[test]
+        fn battle_combination_animations_match_the_rom() {
+            unsafe extern "C" {
+                #[link_name = "func_080C2DB0"]
+                fn reset_presentation();
+                #[link_name = "func_080C2DD0"]
+                fn departure(side: u8);
+                #[link_name = "func_080C3050"]
+                fn arrival(side: u8);
+            }
+            let Some(_guard) = setup() else { return };
+            let mut failures = Vec::new();
+            for i in 0..6 {
+                wr8(0x0203_2F7C + i, 3);
+            }
+            failures.extend(compare_with_rom(&|| unsafe { reset_presentation() }, 0x080C_2DB0, &[]));
+
+            // each slot: 0x80 stays, 0xFF becomes the combined Zoid, else merges into that slot
+            let casts: [[u8; 6]; 4] = [
+                [0xFF, 0, 0x80, 0x80, 0x80, 0x80],
+                [0x80, 0x80, 4, 0x80, 0xFF, 4],
+                [3, 3, 3, 0xFF, 3, 3],
+                [1, 0xFF, 0x80, 4, 0xFF, 0x80],
+            ];
+            for (case, cast) in casts.into_iter().enumerate() {
+                for side in 0..2u8 {
+                    let story = (case + usize::from(side)) % 2 == 0;
+                    let large = (1..150u8).find(|&m| rd8(0x087A_FCC4 + u32::from(m) * 56 + 2) == 4).unwrap_or(25);
+                    stage_combination_units([25, large, 11, 64, 17, 113]);
+                    // a destroyed unit and an empty slot among the bystanders
+                    let bystanders: Vec<u32> = (0..6).filter(|&s| cast[s as usize] == 0x80).collect();
+                    if let Some(&slot) = bystanders.first() {
+                        wr16(unit_addr(u32::from(side), slot) + 4, 8);
+                    }
+                    for (slot, part) in cast.into_iter().enumerate() {
+                        wr8(0x0203_2F7C + slot as u32, part);
+                    }
+                    wr8(0x0203_0664, story as u8);
+                    wr32(0x0300_33DC, [50, 90, 150, 121][case]);
+                    let what = format!("cast {case} side {side}");
+                    failures.extend(compare_waiting(combination_update, &|| unsafe { departure(side) }, 0x080C_2DD0, &[u32::from(side)], &format!("{what} departure")));
+                    wr32(0x0300_33DC, [150, 91, 70, 89][case]);
+                    failures.extend(compare_waiting(combination_update, &|| unsafe { arrival(side) }, 0x080C_3050, &[u32::from(side)], &format!("{what} arrival")));
                 }
             }
             assert!(failures.is_empty(), "{} failures, first: {:#?}", failures.len(), &failures[..failures.len().min(8)]);
