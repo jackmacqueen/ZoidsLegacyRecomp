@@ -834,6 +834,8 @@ const DECOMP_M1_SOURCES: &[&str] = &[
     "battle/combinations/absorb_battle_combination_unit.c",
     "battle/combinations/set_battle_unit_combined_model.c",
     "battle/deck_commands/select_battle_deck_command_to_add.c",
+    "battle/deck_commands/prepare_battle_deck_command_data.c",
+    "battle/deck_commands/execute_battle_deck_command.c",
     "ui/draw_battle_team_zoid_names.c",
     "ui/draw_battle_unit_team_details.c",
     "ui/append_battle_unit_selection_rows.c",
@@ -1781,7 +1783,6 @@ fn main() {
         "audio_stubs.c",
         "native_overrides.c",
         "sram_and_menus.c",
-        "battle_shims.c",
     ];
     let mut shim_texts = Vec::new();
     for f in &shim_files {
@@ -1952,7 +1953,6 @@ fn main() {
         .file(shims_dir.join("audio_stubs.c"))
         .file(shims_dir.join("native_overrides.c"))
         .file(shims_dir.join("sram_and_menus.c"))
-        .file(shims_dir.join("battle_shims.c"))
         .file(&rom_table_path)
         .flag("-std=gnu11")
         .flag("-O2")

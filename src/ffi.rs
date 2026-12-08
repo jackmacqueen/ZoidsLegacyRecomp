@@ -585,6 +585,84 @@ mod tests {
         assert!(phases.contains(&0x6000) && mode != 9 && mode != 10, "mode {mode}, phases {phases:x?}");
     }
 
+    /// Starts a battle, picks `command` from the deck command list through the game's
+    /// own menus and plays on until the units start taking turns. Three units fight,
+    /// in battle slots 0, 1 and 3; `models` turns some of them into other Zoids
+    /// first. Returns the phases passed through.
+    fn play_deck_command(command: u8, models: &[(u32, u8)]) -> Vec<u32> {
+        init_at_idle();
+        unsafe {
+            initialize_new_game_player_state();
+            let stored = add_player_zoid_with_pilot(1, 0, 1);
+            for slot in [0, 1, 3] {
+                assign_zoid_to_player_team(slot, stored);
+            }
+            set_ewram_u8(0x0203_0664, 1);
+            set_ewram_u32(0x0203_0558, 0xFF00);
+            set_ewram_u32(0x0202_1690, 9);
+        }
+        tick_idle(5);
+        unsafe {
+            set_ewram_u8(0x0203_0664, 2);
+            set_ewram_u32(0x0203_0558, 0);
+        }
+        let mut phases = Vec::new();
+        let mut chosen = false;
+        for _ in 0..900 {
+            let phase = ewram_u32(0x0203_0558);
+            if phases.last() != Some(&phase) {
+                phases.push(phase);
+            }
+            if chosen && phase >= 0x2000 && game_mode() == 9 {
+                break;
+            }
+            if !chosen && phase == 0x1030 {
+                unsafe {
+                    for i in 0..10 {
+                        set_ewram_u8(0x0203_4B4C + 0x27B4 + i, if i == 0 { command } else { 0 });
+                    }
+                    // the first pilot knows every strategy
+                    for (i, ability) in [17u8, 18, 19].into_iter().enumerate() {
+                        set_ewram_u8(0x0203_4B4C + 120 + i as u32, ability);
+                    }
+                }
+                unsafe {
+                    for &(slot, model) in models {
+                        set_ewram_u8(0x0203_4B4C + slot * 0x270, model);
+                    }
+                }
+                tick_idle(20);
+                pulse_key(KEY_DOWN, 2, 14);
+                chosen = true;
+            }
+            pulse_key(KEY_A, 2, 14);
+        }
+        phases
+    }
+
+    #[test]
+    fn headless_deck_commands_play_through_the_battle() {
+        let _guard = ENGINE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        init_at_idle();
+        if !is_rom_loaded() {
+            return;
+        }
+        // (command, changed models, the phase that follows it)
+        let cases: [(u8, &[(u32, u8)], u32); 4] = [
+            (1, &[], 0x13F0),                            // an instant effect
+            (24, &[], 0x1310),                           // Covering Fire attacks
+            (38, &[], 0x1330),                           // Juno's Prayer plays a scene
+            (45, &[(0, 70), (3, 83)], 0x1350),           // Killer Dome combines
+        ];
+        for (command, models, follows) in cases {
+            let phases = play_deck_command(command, models);
+            eprintln!("command {command}: {phases:x?} mode {}", game_mode());
+            assert!(phases.contains(&0x1100) && phases.iter().any(|&p| p == follows || follows == 0x13F0 && p >= 0x1400)
+                        && phases.last().is_some_and(|&p| p >= 0x2000),
+                    "command {command}: phases {phases:x?}, mode {}", game_mode());
+        }
+    }
+
     #[test]
     fn headless_battle_shows_unit_status_on_l_and_r() {
         let _guard = ENGINE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
@@ -10474,7 +10552,7 @@ mod tests {
         /// `c` against `rom_run` from the same memory, comparing at every wait.
         fn compare_runs(update: extern "C" fn(), c: &dyn Fn(), rom_run: &dyn Fn(), what: &str) -> Option<String> {
             // enough for any animation: the fallback generator is not the same twice
-            let rolls: Vec<i32> = (0..0x8000u32).map(|i| ((i.wrapping_mul(4_050_377) >> 7) & 0x7FFF) as i32).collect();
+            let rolls: Vec<i32> = (1..0x8001u32).map(|i| ((i.wrapping_mul(4_050_377) >> 7) & 0x7FFF) as i32).collect();
             let start = capture_memory();
             let mut traces = Vec::new();
             let mut ends = Vec::new();
@@ -12724,6 +12802,372 @@ mod tests {
                 assert!(failures.len() < 4, "{failures:#?}");
             }
             assert!(failures.is_empty(), "{failures:#?}");
+        }
+
+        /// A battle between two parties of real Zoids, for the deck commands.
+        fn stage_deck_battle(seed: u32, next: &mut impl FnMut(u32) -> u32) {
+            stage_menus(seed);
+            stage_pause(next);
+            stage_battle_results(seed);
+            stage_deck_party(next);
+            // the other side: copies of the player's units, damaged differently
+            for slot in 0..6u32 {
+                let from = unit_addr(0, if next(2) == 0 { slot } else { 0 });
+                for byte in 0..0x270 {
+                    wr8(unit_addr(1, slot) + byte, if next(5) == 0 { 0 } else { rd8(from + byte) });
+                }
+                if rd8(unit_addr(1, slot) + 58) == 0 {
+                    wr8(unit_addr(1, slot), 0);
+                }
+            }
+            for side in 0..2u32 {
+                for slot in 0..6u32 {
+                    let unit = unit_addr(side, slot);
+                    wr16(unit + 16, next(201) as u16); // level
+                }
+                for byte in 0..0x94 {
+                    wr8(0x0203_EBD0 + side * 0x94 + byte, 0);
+                }
+            }
+            for i in 0..6 {
+                wr8(BATTLE_STATE + 0x2700 + i, i as u8);
+                wr8(BATTLE_STATE + 0x2706 + i, 0xFF);
+                wr8(BATTLE_STATE + 0xA31C + i, rd8(0x0203_EE68 + i));
+            }
+            // some have changed form since they left storage
+            for slot in 0..6 {
+                let unit = unit_addr(0, slot);
+                if rd8(unit) != 0 && next(4) == 0 {
+                    wr8(unit, 1 + next(40) as u8);
+                }
+            }
+            // sometimes several of them are one combination
+            if next(3) == 0 {
+                let owner = next(6) as u8;
+                for i in 0..6 {
+                    if next(2) == 0 && rd8(BATTLE_STATE + 0xA31C + i) != 0 {
+                        wr8(BATTLE_STATE + 0x2706 + i, owner);
+                    }
+                }
+            }
+        }
+
+        struct DeckHost;
+        impl crate::thumb::Host for DeckHost {
+            fn call(&mut self, address: u32, args: [u32; 4]) -> Option<u32> {
+                PauseHost.call(address, args)
+            }
+            fn call_with_stack(&mut self, address: u32, args: [u32; 4], sp: u32) -> Option<u32> {
+                unsafe extern "C" {
+                    #[link_name = "func_08092E0C"]
+                    fn stop_task(slot: u8);
+                }
+                match address {
+                    0x0809_2E0C => {
+                        unsafe { stop_task(args[0] as u8) };
+                        Some(0)
+                    }
+                    _ => PauseHost.call_with_stack(address, args, sp),
+                }
+            }
+            fn call_pointer(&mut self, target: u32, args: [u32; 4]) -> u32 {
+                RomHost.call_pointer(target, args)
+            }
+        }
+
+        #[test]
+        fn preparing_deck_commands_matches_the_rom() {
+            const SHARDS: u32 = 8;
+            if setup().is_none() {
+                return;
+            }
+            let shard = match shard_across_processes(SHARDS) {
+                Ok(shard) => shard,
+                Err(_) => return,
+            };
+            let Some(_guard) = setup() else { return };
+            unsafe extern "C" {
+                #[link_name = "func_080C25DC"]
+                fn prepare(side: u8) -> u8;
+            }
+            const COMMANDS: [u8; 16] = [2, 3, 22, 26, 27, 28, 29, 30, 31, 32, 34, 36, 44, 49, 4, 33];
+            let mut failures: Vec<String> = Vec::new();
+            for case in (0..256u32).filter(|c| c % SHARDS == shard) {
+                let mut next = random_from(8000 + case);
+                stage_deck_battle(case, &mut next);
+                let command = COMMANDS[(case / SHARDS) as usize % COMMANDS.len()];
+                let side = u8::from(next(6) == 0);
+                let kind = u8::from(next(10) != 0);
+                wr8(BATTLE_STATE + 0xA07C + u32::from(side) * 4, kind);
+                wr8(BATTLE_STATE + 0xA07D + u32::from(side) * 4, command);
+                for i in 0..10 {
+                    wr8(BATTLE_STATE + 0x27B4 + i, [command, 27, 0, 5][next(4) as usize]);
+                }
+                for word in 0..2 {
+                    wr32(0x0202_82E0 + word * 4, next(0x10000) << 16 | next(0x10000));
+                }
+                shopping_keys(&mut next);
+                wr8(0x0203_FF00, 0);
+                let c = || unsafe { wr8(0x0203_FF00, prepare(side)) };
+                let rom = || {
+                    let result = crate::thumb::Cpu::call(0x080C_25DC, &[side.into()], &mut DeckHost);
+                    wr8(0x0203_FF00, result as u8);
+                };
+                failures.extend(compare_runs(pause_update, &c, &rom, &format!("case {case} command {command} side {side}")));
+                assert!(failures.len() < 4, "{failures:#?}");
+            }
+            assert!(failures.is_empty(), "{failures:#?}");
+            println!("SHARD:done");
+        }
+
+        /// Puts the models of a combination recipe where it wants them, sometimes
+        /// spoiling one place.
+        fn stage_combination(side: u32, recipe: u32, next: &mut impl FnMut(u32) -> u32) {
+            let rule = 0x087A_2854 + recipe * 7;
+            let mut models: Vec<u8> = (1..7).map(|i| rd8(rule + i)).filter(|&m| m != 0).collect();
+            let mode = rd8(rule);
+            let mut shuffle = |list: &mut Vec<u8>, next: &mut dyn FnMut(u32) -> u32| {
+                for i in (1..list.len()).rev() {
+                    list.swap(i, next(i as u32 + 1) as usize);
+                }
+            };
+            let mut place = |slot: u32, model: u8| {
+                let unit = unit_addr(side, slot);
+                if rd8(unit) == 0 {
+                    for byte in 0..0x270 {
+                        wr8(unit + byte, rd8(unit_addr(0, 0) + byte));
+                    }
+                }
+                wr8(unit, model);
+                wr16(unit + 4, rd16(unit + 4) & !8);
+            };
+            if mode == 1 {
+                // a front and a rear model, in several columns
+                for column in 0..3 {
+                    if next(4) != 0 {
+                        place(column, models[0]);
+                        place(column + 3, models[1.min(models.len() - 1)]);
+                    }
+                }
+            } else {
+                for slot in 0..6 {
+                    place(slot, models[next(models.len() as u32) as usize]);
+                }
+                // exact arrangements: distinct models in the places the recipe reads
+                let starts: &[&[u32]] = match models.len() {
+                    2 => &[&[0, 1], &[1, 2], &[3, 4], &[4, 5]],
+                    3 => &[&[0, 1, 2], &[3, 4, 5]],
+                    4 => &[&[0, 1, 3, 4], &[1, 2, 4, 5]],
+                    6 => &[&[0, 1, 2, 3, 4, 5]],
+                    _ => &[&[1, 3, 4, 5]],
+                };
+                let mut chosen = starts[next(starts.len() as u32) as usize].to_vec();
+                if mode == 3 {
+                    place(1, models.remove(0));
+                    chosen.remove(0);
+                }
+                shuffle(&mut models, next);
+                for (&slot, &model) in chosen.iter().zip(models.iter()) {
+                    place(slot, model);
+                }
+                if models.len() == 2 {
+                    shuffle(&mut models, next);
+                    for (&slot, &model) in starts[next(starts.len() as u32) as usize].iter().zip(models.iter()) {
+                        place(slot, model);
+                    }
+                }
+            }
+            if next(4) == 0 {
+                let slot = next(6);
+                if next(2) == 0 {
+                    wr8(unit_addr(side, slot), 3);
+                } else {
+                    wr16(unit_addr(side, slot) + 4, rd16(unit_addr(side, slot) + 4) | 8);
+                }
+            }
+        }
+
+        /// Everything a deck command may need, for the side that uses it.
+        fn stage_deck_command(command: u8, case: u32, next: &mut impl FnMut(u32) -> u32) -> u8 {
+            unsafe extern "C" {
+                #[link_name = "func_080C030C"]
+                fn build_turn_order(mode: u8);
+                #[link_name = "func_080CA114"]
+                fn clear_popups();
+            }
+            stage_deck_battle(case, next);
+            let side = next(2);
+            for offset in 0x7C28..0xA070 {
+                wr8(BATTLE_STATE + offset, 0);
+            }
+            for team in 0..2 {
+                for slot in 0..6 {
+                    let unit = unit_addr(team, slot);
+                    if next(3) == 0 {
+                        wr8(unit + 112, [1, 14, 22][next(3) as usize]);
+                    }
+                    // the pilot's learned data differs from unit to unit
+                    for byte in 176..228 {
+                        wr8(unit + byte, next(256) as u8);
+                    }
+                    wr8(unit + 54, next(4) as u8 * 0x40);
+                    wr16(unit + 6, 1 + next(500) as u16);
+                    wr16(unit + 8, next(100) as u16);
+                    wr16(unit + 62, 50 + next(100) as u16);
+                    wr16(unit + 64, next(60) as u16);
+                    if rd8(unit) != 0 && next(8) == 0 {
+                        wr16(unit + 4, rd16(unit + 4) | 8);
+                    }
+                }
+            }
+            // the recipe each combining command checks
+            let recipe = match command {
+                39 => Some(0),
+                40 => Some(1),
+                41 => Some(2),
+                42 => Some(3),
+                43 => Some(6),
+                45 => Some(4),
+                50 => Some(5),
+                51 => Some(7),
+                _ => None,
+            };
+            if let Some(recipe) = recipe {
+                stage_combination(side, recipe, next);
+                if command == 43 {
+                    stage_combination(0, recipe, next);
+                }
+            }
+            // the first unit stands, so that there is always someone
+            for team in 0..2 {
+                let unit = unit_addr(team, 0);
+                if rd8(unit) == 0 {
+                    for byte in 0..0x270 {
+                        wr8(unit + byte, rd8(unit_addr(0, 0) + byte));
+                    }
+                }
+            }
+            create_sprites();
+            for i in 0..12 {
+                wr8(MOTION_STATES + i, 0);
+            }
+            unsafe { reset_popup_slots() };
+            on_game_stack(&|| unsafe {
+                clear_popups();
+                build_turn_order(0);
+            });
+            wr8(BATTLE_STATE + 0xA07C + side * 4, 1);
+            wr8(BATTLE_STATE + 0xA07D + side * 4, command);
+            for i in 0..10 {
+                wr8(BATTLE_STATE + 0x27B4 + i, if next(3) == 0 { 0 } else { 1 + next(51) as u8 });
+            }
+            if command == 28 && next(4) == 0 {
+                for i in 0..10 {
+                    wr8(BATTLE_STATE + 0x27B4 + i, 0);
+                }
+                wr8(0x0203_3EBA, 3);
+            }
+            wr8(0x0203_055C, u8::from(if command == 34 { case / 52 % 3 != 0 } else { next(4) == 0 }));
+            for slot in 0..6 {
+                wr8(BATTLE_STATE + 0x2700 + slot, (slot + case) as u8 % 6);
+            }
+            let payload = 0x0203_EBD0 + side * 0x94;
+            let standing: Vec<u32> = (0..6).filter(|&i| rd8(unit_addr(side, i)) != 0).collect();
+            wr8(payload, standing[next(standing.len() as u32) as usize] as u8);
+            let mut order = |len: u32, next: &mut dyn FnMut(u32) -> u32| {
+                let mut list: Vec<u8> = (0..len as u8).collect();
+                for i in (1..list.len()).rev() {
+                    list.swap(i, next(i as u32 + 1) as usize);
+                }
+                for (i, &v) in list.iter().enumerate() {
+                    wr8(payload + i as u32, v);
+                }
+            };
+            match command {
+                28 => wr8(payload, next(256) as u8),
+                29 => {
+                    let from = 0x0202_18E8 + 0x70;
+                    for byte in 0..0x70 {
+                        wr8(payload + 0x24 + byte, rd8(from + byte));
+                    }
+                }
+                30 => order(6, next),
+                34 => {
+                    for team in 0..2 {
+                        for k in 0..3 {
+                            let swap = next(2) as u8 * 3;
+                            wr8(payload + team * 6 + k, k as u8 + swap);
+                            wr8(payload + team * 6 + k + 3, k as u8 + 3 - swap);
+                        }
+                    }
+                }
+                36 => order(36, next),
+                _ => {}
+            }
+            side as u8
+        }
+
+        /// A frame while a deck command runs: sprites move and popups play. The
+        /// camera takes a few frames, and units arrive in the end.
+        extern "C" fn deck_update() {
+            let n = UPDATE_TRACE.lock().unwrap().len();
+            wr8(0x0203_2F62, u8::from(n % 3 == 2));
+            unsafe {
+                update_sprite_groups();
+                update_sprites_and_build_oam();
+            }
+            if n % 60 == 59 {
+                for i in 0..12 {
+                    wr8(MOTION_STATES + i, 0);
+                }
+            }
+            trace_update();
+            assert!(n < 3000, "the deck command never finishes");
+        }
+
+        struct CommandRunHost;
+        impl crate::thumb::Host for CommandRunHost {
+            fn call(&mut self, address: u32, args: [u32; 4]) -> Option<u32> {
+                if address == 0x080E_D17C {
+                    deck_update();
+                    return Some(0);
+                }
+                RomHost.call(address, args)
+            }
+            fn call_pointer(&mut self, target: u32, args: [u32; 4]) -> u32 {
+                RomHost.call_pointer(target, args)
+            }
+        }
+
+        #[test]
+        fn every_deck_command_matches_the_rom() {
+            const SHARDS: u32 = 8;
+            if setup().is_none() {
+                return;
+            }
+            let shard = match shard_across_processes(SHARDS) {
+                Ok(shard) => shard,
+                Err(_) => return,
+            };
+            let Some(_guard) = setup() else { return };
+            unsafe extern "C" {
+                #[link_name = "func_080C35C4"]
+                fn execute(side: u8);
+            }
+            let mut failures: Vec<String> = Vec::new();
+            for case in (0..52 * 12u32).filter(|c| c % SHARDS == shard) {
+                let command = (case % 52) as u8;
+                let mut next = random_from(9000 + case);
+                let side = stage_deck_command(command, case, &mut next);
+                let c = || unsafe { execute(side) };
+                let rom = || {
+                    crate::thumb::Cpu::call(0x080C_35C4, &[side.into()], &mut CommandRunHost);
+                };
+                failures.extend(compare_runs(deck_update, &c, &rom, &format!("case {case} command {command} side {side}")));
+                assert!(failures.len() < 6, "{failures:#?}");
+            }
+            assert!(failures.is_empty(), "{failures:#?}");
+            println!("SHARD:done");
         }
 
         #[test]

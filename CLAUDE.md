@@ -8,11 +8,11 @@ Read `DESHIMMING_GUIDE.md` for the full breakdown of which shims stay permanentl
 ## Current Goal & Priority
 **Primary goal:** Strip hand-written game-logic shims in `native_shims/` and compile the real `vendor/ZoidsLegacyDecomp/src/` C files via `DECOMP_M1_SOURCES` in `build.rs`.
 
-**Top priority right now:** `RunBattle` is migrated and battles now end in victory or defeat. Replace the TEMPORARY stubs in `native_shims/battle_shims.c` with real ports. Next: `PrepareBattleDeckCommandData` and `ExecuteBattleDeckCommand` (deck commands do nothing).
+**No game-logic shim or temporary stub is left** (`battle_shims.c` is deleted). What remains is porting functions that were never shimmed: see "Functions only reached through ROM pointers" and "Challenge mode".
 
 ### Current Shim Status
 - `native_shims/field_shims.c` — **Done** (file deleted).
-- `native_shims/battle_shims.c` — **RunBattle is now the real decomp** (`game/modes/run_battle.c`, rewritten as a phase-dispatch state machine). The file only holds TEMPORARY empty stubs for 2 unported callees. Already de-shimmed (real decomp C): `CalculateBattleHitRate`, `CalculateBattleDamage`, `InitializePlayerBattleUnits`, `RollBattleActionOutcomes`, `ApplyBattleEquipmentEffects`, `CreateBattleUnitSprites`, `ConfigureBattleUnitSprites`, `UpdateBattleUnitSpriteMotion`, `StartBattleCameraTransition`.
+- `native_shims/battle_shims.c` — **Done** (file deleted). `RunBattle` is the real decomp (`game/modes/run_battle.c`, a phase-dispatch state machine) and so are all its callees.
 - `native_shims/pause_menu_shims.c` — **Done** (file deleted). The pause menu and its screens are in `ui/` and `game/modes/run_pause_menu.c`, share `ui/zoid_lab_screen.h`, and are compared with the ROM (`pause_menu_matches_the_rom`, `equipment_screen_matches_the_rom`, `pilot_and_team_screens_match_the_rom`, `zoid_data_and_item_screens_match_the_rom`).
 - `native_shims/shop_shims.c` — **Done** (file deleted). Shops share `ui/shop_screen.h`, the lab menus `ui/zoid_lab_screen.h`; `zoid_lab_menus_match_the_rom` runs the whole lab.
 - **Keep permanently (do NOT de-shim):** `native_bridge.c`, `bios_shims.c`, `task_scheduler.c`, `audio_stubs.c`, `sram_and_menus.c`, and the hardware/64-bit ABI bridges in `native_overrides.c`.
@@ -20,15 +20,10 @@ Read `DESHIMMING_GUIDE.md` for the full breakdown of which shims stay permanentl
 - This also happens with wrong shims, not just empty ones: a hand-written `DetachPlayerPilotFromZoid` in `sram_and_menus.c` used the wrong record offsets and corrupted the save whenever a pilot left a Zoid.
 - Calls that pass too few arguments are garbage on the host (`RemovePlayerZoid`, `DrawPlayerZoidTeamDetails` and `AppendString` did, fixed). Suspected remaining ones, unchecked against the ROM: `IsFieldTerrainBlockedForActorModel` in `field/get_packed_field_map_cell_collision.c`, `InsertScanlineEvent` in `field/initialize_field_bg3_scanline_event.c`, `RequestFieldActorPositionSwap` in `field/update_player_field_actor_control.c`. `ApplyBattlePassiveEquipmentEffects` dropped its "passive" argument the same way (fixed, found by the ROM comparison).
 
-### Next `RunBattle` Dependency Targets
-Update: link-cable functions are now permanent no-op stubs in `native_overrides.c`, and the 2 deck command functions have TEMPORARY stubs in `battle_shims.c` (PrepareBattleDeckCommandData, ExecuteBattleDeckCommand). `RollBattleActionOutcomes` and `FindActiveBattleAuxiliaryPilotEffectValue` are now real ports with tests. Replace each with the real port. `run_battle.c` is compiled. Only the earliest phases (enemy announcement, main menu) are exercised by `headless_battle_enter_start_step_and_exit`; the rest were decoded by hand from the m2c output and are untested. Link-cable phases are ported but dead (the link stubs never complete).
-
-Earlier verification: listing every `asm("func_08...")` that `game/modes/run_battle.c` references and checking which are defined in the current build: **84 referenced, 69 defined, 15 missing** (`BuildBattleActionChoices`, `BuildBattleEquipmentStats`, `IsBattleCombinedAttackLeader`, `IsBattleTargetInRange`, `GetBattleRowDistance`, `SelectPlayerBattleDeckCommand`, `IsBattleCombinationFormationValid` are now compiled and tested; the menu loop itself is untested, only its requirement checks via `GetDeckCommandRequirementFailure`). All 16 must exist before the real `RunBattle` (4926 lines, ~950 asm/register hits) can be compiled in. Sizes are decomp lines (`src/` relative):
-- **Link cable (small, not game logic; fine to keep as permanent no-op stubs in `native_overrides.c`):** `StopLinkConnection` (13), `BeginLinkSend` (16), `PollLinkSend` (119), `BeginLinkReceive` (17), `PollLinkReceive` (108).
-- **Deck command screens and unit helpers are done** and compared with the ROM (`deck_command_screens_match_the_rom`, `deck_command_unit_helpers_match_the_rom`): team formation, replacement Zoid, add command, revive and combination.
-- **Medium:** `AnimateBattleCombinationDeparture`/`Arrival` (done, compared with the ROM); `ApplyBattleAuxiliaryPilotEffects` (done, compared with the ROM); `PrepareBattleDeckCommandData` (892); `PresentQueuedBattleEffectResults` (done).
-- **Large:** `ShowBattleUnitStatusViewer` (done, compared with the ROM), `ExecuteBattleDeckCommand` (5825).
-- Dependencies are transitive: each target above may pull in more uncompiled callees, so re-run the check after each port.
+### Deck commands: ported
+`battle/deck_commands/` holds the selection screens, `PrepareBattleDeckCommandData` (the choices a command needs) and `ExecuteBattleDeckCommand` (all 51 commands), with shared `deck_command_battle.h`. Compared with the ROM: `deck_command_screens_match_the_rom`, `deck_command_unit_helpers_match_the_rom`, `preparing_deck_commands_matches_the_rom`, `every_deck_command_matches_the_rom`. `headless_deck_commands_play_through_the_battle` picks an instant, an attacking, a scene and a combining command through the real menus and plays on to the unit turns.
+- Original quirk kept: Griffin Gattai always checks the player's formation, even when the enemy uses it.
+- The rest of `run_battle.c` is not compared with the ROM: it was decoded by hand from the m2c output, and headless tests only cover the common paths. Link-cable functions are permanent no-op stubs in `native_overrides.c`, so the link phases are dead.
 
 ### Battle scene (game mode 10, `RunBattleScene`): wired in and running
 `RunGameStateMachine` runs it. `headless_battle_attacks_play_in_the_battle_scene` plays attacks both ways (weapon and target selection, effects, damage, return to mode 9). Frames from that run looked right; nobody has played it by hand, and item use, combination attacks and most weapons have not been exercised. Dependencies were ported bottom-up:
@@ -91,7 +86,7 @@ cargo test
 ```
 - `.cargo/config.toml` sets `ZOIDS_STRICT_CALLBACKS = "1"` by default.
 - Speed: tests build the Rust at `opt-level = 1` and the build script at 2, while the C stays at `-O0` in debug builds (`new_c_build` in `build.rs`) and compiles in parallel. Tests share one GBA memory, so they run one at a time under `ENGINE_LOCK`; a slow comparison can split itself over child processes with `shard_across_processes`.
-- `build.rs` must pass `run_static_porting_checks()` with zero warnings, and all 366 tests (`ppu::tests::*`, `ffi::tests::*`, and `ffi::tests::battle_c::*`) must pass.
+- `build.rs` must pass `run_static_porting_checks()` with zero warnings, and all 369 tests (`ppu::tests::*`, `ffi::tests::*`, and `ffi::tests::battle_c::*`) must pass.
 - `ffi::tests::battle_c::*` (in `src/ffi.rs`) call the ported battle C directly through FFI by `func_08...` alias and poke/read GBA memory at its real fixed addresses (RAM, ROM, sprites). When you port a function, add tests there; a good check is to mutate the C and confirm a test fails (beware equivalent mutants). They `return` early if no ROM is loaded, so a missing `ZoidsLegacy.gba` makes them pass vacuously.
 - Known open question: `AddBattleEffect`'s slot scan can reach index 32 (one past `effects[]`) because it wraps only when `slot > 0x1F`; the C matches the m2c output but is untested for a full table.
 
