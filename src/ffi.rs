@@ -9731,6 +9731,104 @@ mod tests {
             assert_eq!(rd16(0x0400_000E), 0x1F0E, "showing text changed BG3");
         }
 
+        const MAP_COUNT: u32 = 196;
+
+        /// `f` on a stack the BIOS copies accept, as in the running game.
+        fn on_game_stack(f: &dyn Fn()) {
+            thread_local!(static JOB: std::cell::Cell<usize> = const { std::cell::Cell::new(0) });
+            extern "C" fn trampoline() {
+                let job = JOB.with(|j| j.get()) as *const &dyn Fn();
+                unsafe { (*job)() };
+            }
+            unsafe extern "C" {
+                fn native_test_run_on_game_stack(f: extern "C" fn());
+            }
+            JOB.with(|j| j.set(&f as *const &dyn Fn() as usize));
+            unsafe { native_test_run_on_game_stack(trampoline) };
+        }
+
+        /// Runs `c` and the ROM function from the same memory and reports any difference.
+        fn compare_with_rom(c: &dyn Fn(), address: u32, args: &[u32]) -> Option<String> {
+            let start = capture_memory();
+            let mut images = [start.clone(), start];
+            lockstep(&mut images, 0, c, &|| { run_rom(address, args); })
+        }
+
+        #[test]
+        fn field_map_graphics_match_the_rom_for_every_map() {
+            let Some(_guard) = setup() else { return };
+            unsafe extern "C" {
+                #[link_name = "func_0809D938"]
+                fn initialize_field_map_graphics(map: u32, x: u32, y: u32);
+                #[link_name = "func_0809D5F4"]
+                fn field_background_tile(layer: u32, x: u32, y: u32) -> u16;
+                #[link_name = "func_0809DFFC"]
+                fn update_field_display();
+            }
+            let mut failures = Vec::new();
+            let blank = capture_memory();
+            for map in 0..MAP_COUNT {
+                let width = u32::from(rd16(0x087C_4434 + map * 32));
+                let height = u32::from(rd16(0x087C_4434 + map * 32 + 2));
+                restore_memory(&blank);
+                wr16(0x0202_ECF4, map as u16);
+                wr16(0x0400_0040, 0x1234); // a display window left open
+                wr16(0x0300_004C, 0x6000);
+                let (x, y) = (width * 0x400, height * 0x400);
+                if let Some(d) = compare_with_rom(&|| on_game_stack(&|| unsafe { initialize_field_map_graphics(map, x, y) }), 0x0809_D938, &[map, x, y]) {
+                    failures.push(format!("map {map} setup: {d}"));
+                    continue;
+                }
+                on_game_stack(&|| unsafe { initialize_field_map_graphics(map, x, y) });
+                // every layer, on and just off the map, and around the overworld's overlay
+                for layer in 0..2u32 {
+                    if rd32(0x0203_2E88 + layer * 4) == 0 {
+                        continue; // no such layer, and the game never asks for it
+                    }
+                    for ty in (0..height + 3).step_by(3).chain([0x103, 0x104, 0x153, 0x154, 0x1FF, 0x200]) {
+                        for tx in (0..width + 3).step_by(3).chain([0x16B, 0x16C, 0x1BB, 0x1BC, 0x1FF, 0x201]) {
+                            let c = unsafe { field_background_tile(layer, tx, ty) };
+                            let rom = run_rom(0x0809_D5F4, &[layer, tx, ty]) as u16;
+                            if c != rom && failures.len() < 20 {
+                                failures.push(format!("map {map} tile {layer},{tx},{ty}: C {c:#x}, ROM {rom:#x}"));
+                            }
+                        }
+                    }
+                }
+                // a few updates, with and without a message window open
+                for (flags, message) in [(0u8, 0u8), (4, 0), (4, 1), (5, 1), (2, 0), (1, 0)] {
+                    wr8(0x0202_ECF4 + 0x1E, 0);
+                    wr8(0x0203_24B0, flags);
+                    wr8(0x0203_0666, message);
+                    wr16(0x0300_004E, 0x1D4A);
+                    wr32(0x0300_0054, x);
+                    wr32(0x0300_0058, y);
+                    if let Some(d) = compare_with_rom(&|| on_game_stack(&|| unsafe { update_field_display() }), 0x0809_DFFC, &[]) {
+                        failures.push(format!("map {map} update flags {flags} message {message}: {d}"));
+                        break;
+                    }
+                }
+            }
+            assert!(failures.is_empty(), "{} differ:\n{}", failures.len(), failures[..failures.len().min(20)].join("\n"));
+        }
+
+        #[test]
+        fn hiding_unit_sprites_matches_the_rom() {
+            let Some(_guard) = setup() else { return };
+            unsafe extern "C" {
+                #[link_name = "func_080BB05C"]
+                fn hide_unit_sprites(side: u32, unit: u32);
+            }
+            create_sprites();
+            for side in 0..2 {
+                for unit in 0..6 {
+                    wr8(0x0203_2EEC + side * 6 + unit, 3);
+                    let difference = compare_with_rom(&|| unsafe { hide_unit_sprites(side, unit) }, 0x080B_B05C, &[side, unit]);
+                    assert_eq!(difference, None, "side {side} unit {unit}");
+                }
+            }
+        }
+
         #[test]
         fn random_battle_action_matches_the_rom() {
             let Some(_guard) = setup() else { return };

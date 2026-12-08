@@ -572,3 +572,23 @@ uint32_t native_get_game_mode(void) {
     return *(const volatile uint32_t *)GBA_PTR(0x02021690u);
 }
 
+
+/*
+ * Tests call game code from a host thread, but the BIOS copies only accept
+ * addresses in the GBA's range, which the game's stacks are. This runs `fn` on a
+ * stack there too: the space above the main fiber and the task fibers.
+ */
+void native_test_run_on_game_stack(void (*fn)(void)) {
+    ucontext_t here, there;
+
+    if (getcontext(&there) != 0) {
+        abort();
+    }
+    there.uc_stack.ss_sp = GBA_PTR(NATIVE_STACK_BASE + NATIVE_STACK_SIZE - 0x00080000u);
+    there.uc_stack.ss_size = 0x00080000u;
+    there.uc_link = &here;
+    makecontext(&there, fn, 0);
+    if (swapcontext(&here, &there) != 0) {
+        abort();
+    }
+}
