@@ -9287,8 +9287,10 @@ mod tests {
                 if c_init.is_none() && c_update.is_none() {
                     continue;
                 }
-                for (side, variation) in [(0u32, 0u32), (1, 1), (0, 2), (1, 0)] {
+                // some effects pick their path from the group's sprite flags
+                for (side, variation, flags) in [(0u32, 0u32, 0u32), (1, 1, 1), (0, 2, 0x80), (1, 0, 0), (0, 0, 1)] {
                     let group = stage_effect_group(kind, side, variation);
+                    wr32(group + 0xA8, flags);
                     let start = capture_memory();
                     let mut images = [start.clone(), start];
                     let rom_init = || { if init != 0 { run_rom(init, &[group]); } };
@@ -9365,7 +9367,7 @@ mod tests {
             }
             restore_memory(&vec![0u8; capture_memory().len()]);
             assert!(failures.is_empty(), "{} differ:\n{}", failures.len(), failures.join("\n"));
-            assert_eq!(compared.len(), 178, "functions compared");
+            assert_eq!(compared.len(), 188, "functions compared");
             assert!(frames > 2000, "only {frames} frames compared");
         }
 
