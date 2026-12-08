@@ -100,6 +100,14 @@ extern void ApplyPilotWeaponModifiers(void *unit_arg, void *pilot_arg, void *aux
  * -------------------------------------------------------------------------- */
 extern void RunPlayerStatusMenu(void) asm("func_080ADD38");
 
+
+/* Some lists hand control back after every cursor move: run those until a choice. */
+static void run_list_until_choice(uintptr_t script) {
+    do {
+        RunMenuScript(script);
+    } while (*(volatile u8 *)GBA_PTR(0x0200A882u) == 0u);
+}
+
 s32 RunRecoveryItemMenu(void) asm("func_080AF924");
 s32 RunRecoveryItemMenu(void) {
     RunMenuScript(0x08001CB7u);
@@ -114,7 +122,7 @@ s32 RunRecoveryItemMenu(void) {
             return 0;
         }
         AppendRecoveryItemInventoryRows(3);
-        RunMenuScript(0x08001CEBu);
+        run_list_until_choice(0x08001CEBu);
         if (*(volatile u8 *)GBA_PTR(0x0200A882u) != 1u) {
             RunMenuScript(0x08001CEFu);
             return 0;
@@ -127,7 +135,7 @@ s32 RunRecoveryItemMenu(void) {
             AppendPlayerZoidSelectionRows(6, 2);
             CreatePlayerSelectionStatusSprites(7, 1, 1);
             for (;;) {
-                RunMenuScript(0x0800209Au);
+                run_list_until_choice(0x0800209Au);
                 if (*(volatile u8 *)GBA_PTR(0x0200A882u) != 1u) {
                     break;
                 }
@@ -474,6 +482,9 @@ void RunPlayerEquipmentMenu(void) {
         UpdateZoidSelectionStatusSprites(7, first_vis);
         RunMenuScript(0x08002C57u);
         first_vis = *(volatile u8 *)GBA_PTR(0x0200A881u);
+        if (*(volatile u8 *)GBA_PTR(0x0200A882u) == 0u) {
+            continue; /* the cursor moved: the status icons follow it */
+        }
         if (*(volatile u8 *)GBA_PTR(0x0200A882u) != 1u) {
             RunMenuScript(0x08002C5Bu);
             DestroyPlayerSelectionStatusSprites(7);
@@ -509,7 +520,11 @@ void RunPlayerEquipmentMenu(void) {
             RunMenuScript(0x08002DEFu);
             BuildPlayerEquipmentSelection();
             append_equipment_rows_for_zoid(eq_slot, zoid);
-            RunMenuScript(0x08002E90u);
+            /* run again after a cursor move, but not after L or R */
+            do {
+                RunMenuScript(0x08002E90u);
+            } while (*(volatile u8 *)GBA_PTR(0x0200A882u) == 0u
+                     && !(*(volatile u16 *)GBA_PTR(0x0200A884u) & 0x300u));
             if (*(volatile u8 *)GBA_PTR(0x0200A882u) == 1u) {
                 u8 sel = *(volatile u8 *)GBA_PTR(0x0200A880u);
                 u8 eq_id = (sel == 0u) ? 0u : ((volatile u8 *)GBA_PTR(0x020322B2u))[sel - 1u];
@@ -540,6 +555,9 @@ u8 RunPlayerPilotAssignmentMenu(void) {
         UpdateZoidSelectionStatusSprites(7, z_first);
         RunMenuScript(0x080021FEu);
         z_first = *(volatile u8 *)GBA_PTR(0x0200A881u);
+        if (*(volatile u8 *)GBA_PTR(0x0200A882u) == 0u) {
+            continue; /* the cursor moved: the status icons follow it */
+        }
         if (*(volatile u8 *)GBA_PTR(0x0200A882u) != 1u) {
             break;
         }
@@ -555,7 +573,7 @@ u8 RunPlayerPilotAssignmentMenu(void) {
             : 0u;
         ClearWindowTextList(6);
         AppendPlayerPilotSelectionRows(6, 1, cur_pilot_id);
-        RunMenuScript(0x08002318u);
+        run_list_until_choice(0x08002318u);
         if (*(volatile u8 *)GBA_PTR(0x0200A882u) == 1u) {
             u8 p_idx = *(volatile u8 *)GBA_PTR(0x0200A880u);
             u8 p_slot = ((volatile u8 *)GBA_PTR(0x02032273u))[p_idx];
@@ -606,10 +624,10 @@ void RunPlayerTeamFormationMenu(s32 mode) {
             break;
         }
         RunMenuScript(0x080028CFu);
-        ClearWindowTextList(6);
+        ClearWindowTextList(4);
         BuildFilteredPlayerZoidSelection(0, 0, 0);
-        AppendPlayerZoidSelectionRows(6, 0x18);
-        RunMenuScript(0x08002850u);
+        AppendPlayerZoidSelectionRows(4, 0x18);
+        run_list_until_choice(0x08002850u);
         if (*(volatile u8 *)GBA_PTR(0x0200A882u) == 1u) {
             u8 z_idx = *(volatile u8 *)GBA_PTR(0x0200A880u);
             u8 z_slot = ((volatile u8 *)GBA_PTR(0x020321A4u))[z_idx];

@@ -500,6 +500,9 @@ void RunZoidSaleMenu(void) {
         UpdateZoidSelectionStatusSprites(5, first_vis);
         RunMenuScript(0x08005F21u);
         first_vis = *(volatile u8 *)GBA_PTR(0x0200A881u);
+        if (*(volatile u8 *)GBA_PTR(0x0200A882u) == 0u) {
+            continue; /* the cursor moved: the status icons follow it */
+        }
         if (*(volatile u8 *)GBA_PTR(0x0200A882u) != 1u) {
             break;
         }

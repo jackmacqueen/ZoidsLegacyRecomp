@@ -757,6 +757,51 @@ mod tests {
     }
 
     #[test]
+    fn headless_pause_menu_lists_stay_open_when_the_cursor_moves() {
+        let _guard = ENGINE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        // (pause menu entry, windows of the lists reached by choosing the second row)
+        let paths: [(u32, &[u8]); 4] = [(1, &[3, 6]), (3, &[3, 8, 0]), (4, &[3, 6]), (5, &[4])];
+        for (entry, lists) in paths {
+            init_at_idle();
+            if !is_rom_loaded() {
+                return;
+            }
+            unsafe {
+                initialize_new_game_player_state();
+                for model in [1u8, 5, 11] {
+                    let slot = add_player_zoid_with_pilot(model, 0, 1);
+                    if model == 1 {
+                        assign_zoid_to_player_team(0, slot);
+                    }
+                }
+                add_recovery_items_to_inventory(1, 2);
+                add_recovery_items_to_inventory(2, 2);
+                for equipment in 1..40 {
+                    set_ewram_u8(0x0202_8218 + equipment, 1); // spare equipment
+                }
+                set_ewram_u32(0x0202_1690, 4);
+            }
+            tick_idle(60);
+            for _ in 0..entry {
+                pulse_key(KEY_DOWN, 2, 8);
+            }
+            pulse_key(KEY_A, 2, 60);
+            if entry == 5 {
+                pulse_key(KEY_A, 2, 60); // the team screen, then its Zoid list
+            }
+            // the window in front and where its cursor is
+            let front = || (ewram_u8(0x0200_A8A0 + 0x13), ewram_u8(0x0200_A8A0 + 0x16));
+            for &window in lists {
+                assert_eq!(front(), (window, 0), "entry {entry}");
+                pulse_key(KEY_DOWN, 2, 30);
+                assert_eq!(front(), (window, 1), "entry {entry}: the list stays after a move");
+                pulse_key(KEY_UP, 2, 30);
+                pulse_key(KEY_A, 2, 60);
+            }
+        }
+    }
+
+    #[test]
     fn dma_channels_immediate_hblank_and_reload() {
         let _guard = ENGINE_LOCK.lock().unwrap();
         unsafe {
@@ -10414,6 +10459,14 @@ mod tests {
         /// Runs code that waits, in C and in the ROM, from the current memory, comparing
         /// memory and sounds at every wait. The C result stays in memory.
         fn compare_waiting(update: extern "C" fn(), c: &dyn Fn(), rom_address: u32, args: &[u32], what: &str) -> Option<String> {
+            let rom = || {
+                crate::thumb::Cpu::call(rom_address, args, &mut CommandHost(update));
+            };
+            compare_runs(update, c, &rom, what)
+        }
+
+        /// `c` against `rom_run` from the same memory, comparing at every wait.
+        fn compare_runs(update: extern "C" fn(), c: &dyn Fn(), rom_run: &dyn Fn(), what: &str) -> Option<String> {
             // enough for any animation: the fallback generator is not the same twice
             let rolls: Vec<i32> = (0..0x8000u32).map(|i| ((i.wrapping_mul(4_050_377) >> 7) & 0x7FFF) as i32).collect();
             let start = capture_memory();
@@ -10428,7 +10481,7 @@ mod tests {
                 unsafe { reward_ui::native_test_set_yield_hook(Some(update)) };
                 on_game_stack(&|| {
                     if rom {
-                        crate::thumb::Cpu::call(rom_address, args, &mut CommandHost(update));
+                        rom_run();
                     } else {
                         c();
                     }
@@ -10999,13 +11052,13 @@ mod tests {
                 #[link_name = "func_08097C24"]
                 pub fn expand_glyph(code: i32, color: i32, tile: usize) -> i32;
                 #[link_name = "func_080981F0"]
-                pub fn print_at(text: usize, color: u8, id: u8, column: u16, row: u16);
+                pub fn print_at(text: u32, color: u8, id: u8, column: u16, row: u16);
                 #[link_name = "func_08098248"]
-                pub fn print(text: u32, color: i32, id: i32);
+                pub fn print(text: u32, color: u8, id: u8);
                 #[link_name = "func_08098514"]
                 pub fn open(id: i32, x: i32, y: i32, width: i32, height: i32, flags: i32);
                 #[link_name = "func_080986B4"]
-                pub fn clear(id: i32);
+                pub fn clear(id: u8);
                 #[link_name = "func_08098754"]
                 pub fn close(id: i32);
                 #[link_name = "func_08098834"]
@@ -11080,7 +11133,7 @@ mod tests {
             }).collect();
             codes.extend([0, 0x20, 0x8140, 0x829F, 0xFFFF]);
             let tiles = (TEXT_SCRATCH, TEXT_SCRATCH + 0x40);
-            let mut check = |rom: u32, args: &[u32], c: &dyn Fn() -> i32| {
+            let check = |rom: u32, args: &[u32], c: &dyn Fn() -> i32| {
                 for i in 0..0x80 {
                     wr8(TEXT_SCRATCH + i, 0xAA);
                 }
@@ -11189,10 +11242,10 @@ mod tests {
                         let v = |i: usize| a[i] as i32;
                         match rom {
                             0x0809_8514 => ui::open(v(0), v(1), v(2), v(3), v(4), v(5)),
-                            0x0809_86B4 => ui::clear(v(0)),
+                            0x0809_86B4 => ui::clear(a[0] as u8),
                             0x0809_8754 => ui::close(v(0)),
-                            0x0809_8248 => ui::print(a[0], v(1), v(2)),
-                            0x0809_81F0 => ui::print_at(a[0] as usize, a[1] as u8, a[2] as u8, a[3] as u16, a[4] as u16),
+                            0x0809_8248 => ui::print(a[0], a[1] as u8, a[2] as u8),
+                            0x0809_81F0 => ui::print_at(a[0], a[1] as u8, a[2] as u8, a[3] as u16, a[4] as u16),
                             0x0809_71AC => ui::bring_to_front(a[0] as u8),
                             0x0809_7240 => ui::send_to_back(a[0] as u8),
                             0x0809_72C8 => ui::request_refresh(),
@@ -11217,6 +11270,197 @@ mod tests {
                         _ => {}
                     }
                 }
+            }
+            assert!(failures.is_empty(), "{failures:#?}");
+        }
+
+        /// The ROM's own window code, with sprites kept in the host's pools.
+        struct MenuHost;
+        impl crate::thumb::Host for MenuHost {
+            fn call(&mut self, address: u32, args: [u32; 4]) -> Option<u32> {
+                if address == 0x080E_D17C {
+                    menu_update();
+                    return Some(0);
+                }
+                RomHost.call(address, args)
+            }
+            fn call_with_stack(&mut self, address: u32, args: [u32; 4], sp: u32) -> Option<u32> {
+                let [a, b, c, d] = args;
+                let s = |i: u32| rd32(sp + i * 4);
+                match address {
+                    0x0809_4484 => Some(unsafe { reward_ui::create_sprite(a, b, c, d as i32, s(0) as i32, s(1), s(2), s(3) as i32, s(4) as i32) }),
+                    0x0809_4554 => {
+                        unsafe { reward_ui::destroy_sprite(a as usize) };
+                        Some(0)
+                    }
+                    _ => self.call(address, args),
+                }
+            }
+            fn call_pointer(&mut self, target: u32, args: [u32; 4]) -> u32 {
+                RomHost.call_pointer(target, args)
+            }
+        }
+
+        /// The keys held at each wait.
+        static MENU_KEY_SCRIPT: std::sync::Mutex<Vec<u16>> = std::sync::Mutex::new(Vec::new());
+
+        /// A frame: redraw, sprites, then the next keys. Once the script runs out,
+        /// every way of leaving a menu is pressed in turn.
+        extern "C" fn menu_update() {
+            unsafe {
+                window_ui::refresh();
+                update_sprites_and_build_oam();
+            }
+            trace_update();
+            for i in 0..0x100 {
+                wr8(0x0300_5DE8 + i, 0); // the copies the frame would have made
+            }
+            let n = UPDATE_TRACE.lock().unwrap().len();
+            assert!(n < 3000, "the menu never closes");
+            let keys = MENU_KEY_SCRIPT.lock().unwrap();
+            let at = |n: usize| match keys.get(n) {
+                Some(&k) => k,
+                None => [1, 0, 2, 0, 0x200, 0, 0x100, 0, 8, 0][(n - keys.len()) % 10],
+            };
+            wr16(0x0300_000C, at(n));
+            wr16(0x0300_000E, at(n) & !at(n - 1));
+        }
+
+        const MENU_SCRATCH: u32 = 0x0203_E000;
+
+        /// Runs the script bytes on both sides.
+        fn compare_menu(script_bytes: &[u8], what: &str) -> Option<String> {
+            unsafe extern "C" {
+                #[link_name = "func_08098BB4"]
+                fn run_menu(script: usize);
+            }
+            for (i, &b) in script_bytes.iter().chain([0u8].iter()).enumerate() {
+                wr8(MENU_SCRATCH + i as u32, b);
+            }
+            wr16(0x0300_000C, 0);
+            wr16(0x0300_000E, 0);
+            let c = || unsafe { run_menu(MENU_SCRATCH as usize) };
+            let rom = || {
+                crate::thumb::Cpu::call(0x0809_8BB4, &[MENU_SCRATCH], &mut MenuHost);
+            };
+            compare_runs(menu_update, &c, &rom, what)
+        }
+
+        fn random_keys(next: &mut impl FnMut(u32) -> u32) {
+            let mut keys = Vec::new();
+            while keys.len() < 120 {
+                let key = [0, 0, 0x40, 0x80, 0x80, 0x40, 0x10, 0x20, 1, 2, 0x100, 0x200, 8, 0xC0, 0x41, 3, 0x201, 0x102, 0x309, 0x20A][next(20) as usize];
+                // some held long enough to repeat
+                let frames = [1, 1, 2, 3, 20][next(5) as usize];
+                keys.extend(std::iter::repeat(key).take(frames));
+                keys.push(0);
+            }
+            *MENU_KEY_SCRIPT.lock().unwrap() = keys;
+        }
+
+        fn text_bytes(next: &mut impl FnMut(u32) -> u32, lines: u32, colors: bool) -> Vec<u8> {
+            let mut bytes = Vec::new();
+            for line in 0..lines {
+                let length = if next(8) == 0 { 18 + next(20) } else { 1 + next(8) };
+                for _ in 0..length {
+                    match next(14) {
+                        0 if colors => bytes.extend([1, 1 + next(2) as u8]),
+                        1 => bytes.extend([0x82, 0x4F + next(0x40) as u8]),
+                        2 => bytes.push(b' '),
+                        _ => bytes.push(0x41 + next(26) as u8),
+                    }
+                }
+                if line + 1 < lines || next(4) == 0 {
+                    bytes.push(10);
+                }
+            }
+            if next(8) == 0 {
+                bytes.extend([1, 2]); // ends on a control code
+            }
+            bytes.push(0);
+            bytes
+        }
+
+        #[test]
+        fn menu_scripts_match_the_rom() {
+            let Some(_guard) = setup() else { return };
+            let mut failures: Vec<String> = Vec::new();
+            for session in 0..120u32 {
+                let mut next = random_from(session + 500);
+                unsafe { clear_sprite_pools() };
+                for i in 0..0x16000 {
+                    wr8(0x0200_A880 + i, 0);
+                }
+                initialize_windows([0, 2, 1, 0x1FF, 0x200, 31, 15, 0, 0x3F0, 15]);
+                let mut check = |bytes: &[u8], what: String| {
+                    if failures.len() < 8 {
+                        failures.extend(compare_menu(bytes, &what));
+                    }
+                };
+
+                // a list in window 0 and a plain window 1
+                let mut script_bytes = vec![1, 0, 1, 2, 12 + next(6) as u8, [4, 6, 8, 12][next(4) as usize], [8, 8, 8, 9, 10][next(5) as usize]];
+                let height = [10, 12][next(2) as usize];
+                script_bytes.extend([1, 1, 8, 6, 12 + next(6) as u8, height, [0, 0, 1, 2, 4][next(5) as usize]]);
+                let lines = 1 + next(14);
+                script_bytes.extend([5, 0]);
+                script_bytes.extend(text_bytes(&mut next, lines, true));
+                script_bytes.extend([5, 1]);
+                script_bytes.extend(text_bytes(&mut next, 2, true));
+                script_bytes.push(4);
+                random_keys(&mut next);
+                check(&script_bytes, format!("session {session} open"));
+
+                for round in 0..3 {
+                    random_keys(&mut next);
+                    let mut options = next(0x80) as u8;
+                    if options & 0x20 != 0 {
+                        options |= 1;
+                    }
+                    for _ in 0..1 + next(5) {
+                        if next(4) == 0 {
+                            // as when a caller has shortened the list under the cursor
+                            wr8(WINDOW_POOL + 0x16, lines as u8 + next(4) as u8);
+                            wr8(WINDOW_POOL + 0x14, next(lines + 6) as u8);
+                        }
+                        check(&[7, 0, options], format!("session {session} round {round} select {options:#x}"));
+                    }
+                }
+
+                for step in 0..8 {
+                    random_keys(&mut next);
+                    let id = next(2) as u8;
+                    let bytes = match next(11) {
+                        0 => vec![2, id],
+                        1 => {
+                            let mut b = vec![9, 1];
+                            b.extend(text_bytes(&mut next, 1, false));
+                            b
+                        }
+                        2 => vec![10, 1],
+                        3 => vec![11, 1, next(5) as u8],
+                        4 => vec![12],
+                        5 => vec![8, 1],
+                        6 => vec![13, 1, 1 + next(4) as u8, 1 + next(height as u32 - 8) as u8],
+                        7 => {
+                            let text = text_bytes(&mut next, 1, true);
+                            for (i, &b) in text.iter().enumerate() {
+                                wr8(TEXT_SCRATCH + i as u32, b);
+                            }
+                            wr32(0x0200_A888, TEXT_SCRATCH);
+                            vec![6, id]
+                        }
+                        8 => vec![4, 4],
+                        _ => {
+                            let mut b = vec![5, 1];
+                            b.extend(text_bytes(&mut next, 1, true));
+                            b
+                        }
+                    };
+                    check(&bytes, format!("session {session} step {step} {:?}", &bytes[..bytes.len().min(4)]));
+                }
+                random_keys(&mut next);
+                check(&[3, 0, 3, 1, 4], format!("session {session} close"));
             }
             assert!(failures.is_empty(), "{failures:#?}");
         }

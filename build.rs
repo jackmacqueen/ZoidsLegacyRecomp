@@ -800,6 +800,7 @@ const DECOMP_M1_SOURCES: &[&str] = &[
     "ui/draw_appended_window_text_item.c",
     "ui/append_window_text_item.c",
     "ui/replace_window_text_item.c",
+    "ui/run_menu_script.c",
     "ui/create_title_menu_selection_sprites.c",
     "ui/destroy_player_selection_status_sprites.c",
     "ui/does_player_zoid_match_model_group.c",
