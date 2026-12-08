@@ -26,6 +26,7 @@ Do **not** de-shim these — they emulate GBA hardware and bridge 32-bit GBA mem
 - `native_shims/battle_shims.c` — **Done** (file deleted): `RunBattle` and all its callees, including the deck commands, are the real decomp.
 - `native_shims/pause_menu_shims.c` — **Done** (file deleted; the pause menu and its screens are the decomp's).
 - `native_shims/shop_shims.c` — **Done** (file deleted).
+- Game logic that had been left in the permanent files (title menu and demo, title particles, battle camouflage window, pilot ability lookup) is ported too. Some graphics functions in `native_overrides.c` are still hand-written; see CLAUDE.md.
 
 ---
 

@@ -3,6 +3,7 @@
 
 #include <stdint.h>
 #include <stdio.h>
+#include <setjmp.h>
 #include <ucontext.h>
 
 typedef uint8_t u8;
@@ -262,10 +263,25 @@ void native_test_set_yield_hook(void (*hook)(void)) {
     g_test_yield_hook = hook;
 }
 
+static jmp_buf g_test_loop_exit;
+static u32 g_test_yields_left;
+
+/* Runs a task loop that never returns, up to its `yields`th wait. */
+void native_test_run_for_yields(void (*loop)(void), u32 yields) {
+    g_test_yields_left = yields;
+    if (setjmp(g_test_loop_exit) == 0) {
+        loop();
+    }
+    g_test_yields_left = 0;
+}
+
 void YieldTaskForUpdates(s32 updates) {
     if (g_current_slot < 0 || g_current_slot >= NATIVE_TASK_CONTEXT_COUNT) {
         if (g_test_yield_hook) {
             g_test_yield_hook();
+        }
+        if (g_test_yields_left != 0 && --g_test_yields_left == 0) {
+            longjmp(g_test_loop_exit, 1);
         }
         return;
     }

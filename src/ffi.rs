@@ -744,6 +744,47 @@ mod tests {
         }
     }
 
+    /// Left alone, the title screen plays a battle demo and comes back, and START
+    /// cuts the demo short.
+    #[test]
+    fn headless_title_screen_plays_its_demo() {
+        let _guard = ENGINE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        init(None).expect("game_init() failed");
+        if !is_rom_loaded() {
+            return;
+        }
+        // waits for `done`, and says whether a unit's camouflage was drawn on the way
+        let run_until = |what: &str, done: &dyn Fn() -> bool| {
+            let mut camouflaged = false;
+            for _ in 0..20_000 {
+                if done() {
+                    return camouflaged;
+                }
+                tick_idle(1);
+                // the effect is on and its VBlank code has started the window
+                camouflaged |= iwram()[0x74] & 4 != 0 && ewram_u8(0x0203_4862) == 0;
+            }
+            panic!("never {what}: mode {}", game_mode());
+        };
+        run_until("reached the title", &|| game_mode() == 1);
+        run_until("started the demo", &|| game_mode() == 10);
+        let camouflaged = run_until("finished the demo", &|| game_mode() == 1);
+        assert!(camouflaged, "the demo's camouflaged Zoid was never drawn as one");
+
+        run_until("started a second demo", &|| game_mode() == 10);
+        tick_idle(600);
+        assert_eq!(game_mode(), 10);
+        pulse_key(KEY_START, 3, 90); // the screen fades before the title returns
+        assert_eq!(game_mode(), 1, "START should return to the title");
+        assert_eq!(ewram_u8(0x0203_0664), 0, "the demo's script should have stopped");
+        // and the title works afterwards: its menu opens
+        tick_idle(700);
+        pulse_key(KEY_START, 3, 60);
+        pulse_key(KEY_START, 3, 60);
+        assert_eq!(game_mode(), 1);
+        assert_ne!(ewram_u32(0x0202_16A4), 0, "no menu");
+    }
+
     #[test]
     fn headless_battle_shows_unit_status_on_l_and_r() {
         let _guard = ENGINE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
@@ -10964,6 +11005,338 @@ mod tests {
             let failure = compare_mode(credits_update, 0x080E_5000, ending_modes::credits, "credits");
             assert!(failure.is_none(), "{failure:?}");
             assert!(UPDATE_TRACE.lock().unwrap().len() > 7000, "the credits did not scroll all the way");
+        }
+
+        mod title_screen {
+            unsafe extern "C" {
+                #[link_name = "func_0809BB74"]
+                pub fn title_menu();
+                #[link_name = "func_0809B51C"]
+                pub fn skip_task();
+                #[link_name = "func_0809B9E4"]
+                pub fn particle_emitter();
+                #[link_name = "func_0809B970"]
+                pub fn particle_update(sprite: u32);
+                #[link_name = "func_080D2050"]
+                pub fn battle_window_display(begin_frame: i32);
+                #[link_name = "func_080E74F0"]
+                pub fn find_ability_value(abilities: u32, kind: i32, context: i32) -> i32;
+                #[link_name = "func_080E2F30"]
+                pub fn destroy_text_arrows();
+                #[link_name = "func_080E2F5C"]
+                pub fn enable_bg3();
+                #[link_name = "func_08094290"]
+                pub fn set_hblank_callback(index: u8, callback: i32);
+                #[link_name = "func_080942E0"]
+                pub fn clear_hblank_callback(index: u8);
+                #[link_name = "func_080EB888"]
+                pub fn stop_all_music();
+                #[link_name = "func_0809CC94"]
+                pub fn name_entry(which: i32);
+                #[link_name = "func_08094174"]
+                pub fn read_save_4();
+                pub fn native_test_run_for_yields(task: unsafe extern "C" fn(), yields: u32);
+            }
+        }
+
+        /// ModeHost, with the hardware and audio entry points the host replaces.
+        struct TitleHost(extern "C" fn(), u32);
+        impl TitleHost {
+            fn replaced(address: u32, args: [u32; 4]) -> Option<u32> {
+                use title_screen::*;
+                unsafe {
+                    match address {
+                        0x0809_4290 => set_hblank_callback(args[0] as u8, args[1] as i32),
+                        0x0809_42E0 => clear_hblank_callback(args[0] as u8),
+                        0x080E_B888 => stop_all_music(),
+                        0x0809_CC94 => name_entry(args[0] as i32),
+                        0x0809_4174 => read_save_4(),
+                        _ => return None,
+                    }
+                }
+                Some(0)
+            }
+        }
+        impl crate::thumb::Host for TitleHost {
+            fn call(&mut self, address: u32, args: [u32; 4]) -> Option<u32> {
+                Self::replaced(address, args).or_else(|| ModeHost(self.0).call(address, args))
+            }
+            fn call_with_stack(&mut self, address: u32, args: [u32; 4], sp: u32) -> Option<u32> {
+                if address == 0x080E_D17C && self.1 != 0 {
+                    // an endless task: stop it where the C run was stopped
+                    (self.0)();
+                    self.1 -= 1;
+                    if self.1 == 0 {
+                        std::panic::panic_any("enough waits");
+                    }
+                    return Some(0);
+                }
+                Self::replaced(address, args).or_else(|| ModeHost(self.0).call_with_stack(address, args, sp))
+            }
+            fn call_pointer(&mut self, target: u32, args: [u32; 4]) -> u32 {
+                RomHost.call_pointer(target, args)
+            }
+        }
+
+        /// (wait, buttons) to press, and the wait at which the game mode is changed.
+        static KEY_SCRIPT: std::sync::Mutex<Vec<(usize, u16)>> = std::sync::Mutex::new(Vec::new());
+        static LEAVE_AT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+        static FINISH_NAME_ENTRY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        static WAITS_SEEN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+        extern "C" fn title_update() {
+            trace_update();
+            let wait = UPDATE_TRACE.lock().unwrap().len();
+            let script = KEY_SCRIPT.lock().unwrap();
+            let mut keys = script.iter().find(|k| k.0 == wait).map_or(0, |k| k.1);
+            WAITS_SEEN.store(wait, std::sync::atomic::Ordering::Relaxed);
+            // the name entry that follows a new game is finished with START and A
+            if let Some(last) = script.last().filter(|_| FINISH_NAME_ENTRY.load(std::sync::atomic::Ordering::Relaxed)) {
+                if wait > last.0 + 40 && wait % 7 == 0 {
+                    keys = if wait % 14 == 0 { KEY_START } else { KEY_A };
+                }
+            }
+            wr16(0x0300_000E, keys);
+            wr16(0x0300_6034, keys);
+            if wait % 5 == 0 {
+                wr8(0x0300_5F70, 0);
+            }
+            if wait == LEAVE_AT.load(std::sync::atomic::Ordering::Relaxed) {
+                wr32(0x0202_1690, 9);
+            }
+        }
+
+        #[test]
+        fn title_menu_matches_the_rom() {
+            let Some(_guard) = setup() else { return };
+            const UP: u16 = 0x40;
+            const DOWN: u16 = 0x80;
+            // name, skip the intro, has a save, cursor, keys, leave after
+            let cases: [(&str, u8, u8, u8, &[(usize, u16)], usize); 12] = [
+                ("left alone until the demo", 0, 0, 0, &[], 1000),
+                ("left alone into a second demo", 0, 1, 1, &[], 1800),
+                ("logo skipped, prompt times out", 0, 1, 0, &[(40, KEY_B)], 700),
+                ("start at the last moment", 0, 1, 0, &[(10, KEY_A), (611, KEY_START), (700, KEY_B)], 900),
+                ("skip the flash", 0, 0, 0, &[(270, KEY_A), (290, KEY_START), (400, KEY_B)], 500),
+                ("back to the prompt", 1, 1, 1, &[(30, DOWN), (40, DOWN), (50, UP), (60, KEY_B)], 400),
+                ("continue", 1, 1, 1, &[(30, KEY_A)], 3000),
+                ("continue without a save", 1, 0, 0, &[(20, DOWN), (30, KEY_A), (50, KEY_B), (70, KEY_B)], 300),
+                ("link", 1, 1, 0, &[(20, DOWN), (30, DOWN), (40, DOWN), (50, KEY_A)], 3000),
+                ("new game", 1, 0, 0, &[(30, KEY_A)], 3000),
+                ("new game, keep the save", 1, 1, 0, &[(30, KEY_A), (80, DOWN), (90, KEY_A), (150, KEY_B)], 600),
+                ("new game over a save", 1, 1, 0, &[(30, KEY_A), (80, UP), (90, KEY_A)], 3000),
+            ];
+            let mut failures = Vec::new();
+            for (index, (name, skip, save, cursor, keys, leave)) in cases.into_iter().enumerate() {
+                stage_battle_rewards(index as u32);
+                *KEY_SCRIPT.lock().unwrap() = keys.to_vec();
+                FINISH_NAME_ENTRY.store(name == "new game" || name == "new game over a save", std::sync::atomic::Ordering::Relaxed);
+                LEAVE_AT.store(leave, std::sync::atomic::Ordering::Relaxed);
+                wr32(0x0202_1690, 1);
+                wr8(0x0202_1698, skip);
+                for byte in 0..3 {
+                    wr8(0x0202_169C + byte, save);
+                }
+                wr8(0x0202_16AC, cursor);
+                wr8(0x0202_16F4, 5);
+                wr8(0x0300_5F70, 0);
+                wr16(0x0300_000E, 0);
+                wr16(0x0300_6034, 0);
+                let run = || unsafe { title_screen::title_menu() };
+                let rom = || {
+                    // the original destroys a logo it may never have made, from an
+                    // unset stack slot: leave nothing there to find
+                    for word in 1..=64 {
+                        wr32(crate::thumb::STACK_TOP - word * 4, 0);
+                    }
+                    crate::thumb::Cpu::call(0x0809_BB74, &[], &mut TitleHost(title_update, 0));
+                };
+                failures.extend(compare_runs(title_update, &run, &rom, name));
+                eprintln!("{name}: {} waits, mode {}", WAITS_SEEN.load(std::sync::atomic::Ordering::Relaxed), rd32(0x0202_1690) as i32);
+                assert!(failures.len() < 3, "{failures:#?}");
+            }
+            assert!(failures.is_empty(), "{failures:#?}");
+        }
+
+        #[test]
+        fn demo_skip_task_matches_the_rom() {
+            let Some(_guard) = setup() else { return };
+            let mut failures = Vec::new();
+            for case in 0..240u32 {
+                let mut next = random_from(6400 + case);
+                stage_battle_rewards(case);
+                // often while a transition is still under way (they end at every fifth wait)
+                let press = 1 + next(8) as usize;
+                *KEY_SCRIPT.lock().unwrap() = vec![(press, KEY_START)];
+                // some scripts finish before START is pressed
+                LEAVE_AT.store(usize::MAX, std::sync::atomic::Ordering::Relaxed);
+                wr8(0x0203_0664, if case % 11 == 10 { 0 } else { 1 });
+                wr16(0x0300_000E, if case % 5 == 0 { KEY_START } else { 0 });
+                wr32(0x0202_1690, if case % 2 == 0 { 10 } else { 3 });
+                wr8(0x0202_1698, 1);
+                wr8(0x0300_0075, 0);
+                // windows to be turned off, and a script task among others to stop
+                wr16(0x0300_004C, 0xF140);
+                unsafe {
+                    ending_modes::start_task(3, 0x080A_67E5);
+                    ending_modes::start_task(4, 0x080A_67E5);
+                }
+                // a transition under way, of each kind in turn, or none
+                let kind = if case % 4 == 3 { 0 } else { 0x40 | (1 + next(19)) as u8 };
+                wr8(0x0300_5F70, kind);
+                let length = next(3) as u8;
+                wr8(0x0300_5F71, length);
+                wr8(0x0300_5F72, if next(2) == 0 { length } else { length + 1 });
+                wr16(0x0300_004E, if next(2) == 0 { 0xFF } else { 0x40 });
+                wr16(0x0300_0052, if next(2) == 0 { 16 } else { 3 });
+                let run = || unsafe { title_screen::skip_task() };
+                let rom = || {
+                    crate::thumb::Cpu::call(0x0809_B51C, &[], &mut TitleHost(title_update, 0));
+                };
+                // without a START press the task runs until the script ends
+                LEAVE_AT.store(usize::MAX, std::sync::atomic::Ordering::Relaxed);
+                failures.extend(compare_runs(title_update, &run, &rom, &format!("case {case} kind {kind:#x}")));
+                assert!(failures.len() < 3, "{failures:#?}");
+            }
+            assert!(failures.is_empty(), "{failures:#?}");
+        }
+
+        /// For comparisons of code that does not wait.
+        extern "C" fn quiet_update() {
+            trace_update();
+        }
+
+        /// Lets particles end, so that their slots are used again.
+        extern "C" fn particle_update_step() {
+            trace_update();
+            let wait = UPDATE_TRACE.lock().unwrap().len() as u32;
+            if wait % 97 == 0 {
+                let sprite = rd32(0x0202_16B0 + (wait / 97 % 5) * 4);
+                if sprite != 0 {
+                    wr32(sprite, rd32(sprite) & !1);
+                }
+            }
+        }
+
+        #[test]
+        fn title_particles_match_the_rom() {
+            let Some(_guard) = setup() else { return };
+            stage_battle_rewards(3);
+            for slot in 0..16 {
+                wr32(0x0202_16B0 + slot * 4, 0);
+            }
+            const WAITS: u32 = 1500;
+            let run = || unsafe { title_screen::native_test_run_for_yields(title_screen::particle_emitter, WAITS) };
+            let rom = || {
+                let result = std::panic::catch_unwind(|| {
+                    crate::thumb::Cpu::call(0x0809_B9E4, &[], &mut TitleHost(particle_update_step, WAITS));
+                });
+                assert!(result.is_err_and(|e| e.downcast_ref::<&str>() == Some(&"enough waits")));
+            };
+            let failure = compare_runs(particle_update_step, &run, &rom, "emitter");
+            assert!(failure.is_none(), "{failure:?}");
+
+            // one particle through both phases, as the first sprite of the pool
+            let sprite = 0x0300_3FE4;
+            for case in 0..40u32 {
+                let mut next = random_from(6500 + case);
+                wr32(sprite + 0x28, 0x7A00 + next(0x400));
+                wr32(sprite + 0x2C, 0x6600 + next(0x300));
+                wr32(sprite + 0x30, case % 3);
+                wr32(sprite + 0x34, next(0x80).wrapping_sub(0x40));
+                let run = || {
+                    for _ in 0..8 {
+                        unsafe { title_screen::particle_update(sprite) };
+                    }
+                };
+                let rom = || {
+                    for _ in 0..8 {
+                        crate::thumb::Cpu::call(0x0809_B970, &[sprite, 0, 0], &mut TitleHost(quiet_update, 0));
+                    }
+                };
+                let failure = compare_runs(quiet_update, &run, &rom, &format!("particle {case}"));
+                assert!(failure.is_none(), "{failure:?}");
+            }
+        }
+
+        #[test]
+        fn battle_window_display_matches_the_rom() {
+            let Some(_guard) = setup() else { return };
+            for case in 0..200u32 {
+                let mut next = random_from(6600 + case);
+                stage_battle_rewards(case % 4);
+                let begin = [0i32, 1, 0x100, 0x101][next(4) as usize];
+                wr8(0x0203_4862, next(4) as u8);
+                wr8(0x0203_4868, next(2) as u8);
+                wr8(0x0203_EE70, next(2) as u8);
+                wr8(0x0203_EE70 + 128, next(2) as u8);
+                wr16(0x0300_004C, next(0x10000) as u16);
+                wr16(0x0300_004E, 7);
+                // sprites to mark, some missing
+                for i in 0..20u32 {
+                    wr32(0x0203_F400 + i * 8, i << 4);
+                }
+                let sprite = |i: u32, there: bool| if there { 0x0203_F400 + i * 8 } else { 0 };
+                for i in 0..3 {
+                    wr32(0x0203_3F40 + i * 4, sprite(16 + i, next(3) != 0));
+                }
+                let group = if next(4) == 0 { 0 } else { 0x0203_F600 };
+                wr32(0x0203_3F3C, group);
+                for i in 0..16 {
+                    wr32(0x0203_F600 + 12 + i * 4, sprite(i, next(3) != 0));
+                }
+                let run = || unsafe { title_screen::battle_window_display(begin) };
+                let rom = || {
+                    crate::thumb::Cpu::call(0x080D_2050, &[begin as u32], &mut TitleHost(quiet_update, 0));
+                };
+                let failure = compare_runs(quiet_update, &run, &rom, &format!("case {case} begin {begin:#x}"));
+                assert!(failure.is_none(), "{failure:?}");
+            }
+        }
+
+        #[test]
+        fn viewer_display_controls_match_the_rom() {
+            let Some(_guard) = setup() else { return };
+            stage_battle_rewards(2);
+            wr32(0x0203_2E68, 0x0203_F400);
+            wr32(0x0203_2E6C, 0x0203_F408);
+            wr32(0x0203_F400, 0x21);
+            wr32(0x0203_F408, 0x41);
+            wr16(0x0400_0000, 0x1140);
+            let run = || unsafe {
+                title_screen::destroy_text_arrows();
+                title_screen::enable_bg3();
+            };
+            let rom = || {
+                crate::thumb::Cpu::call(0x080E_2F30, &[], &mut RomHost);
+                crate::thumb::Cpu::call(0x080E_2F5C, &[], &mut RomHost);
+            };
+            let failure = compare_runs(quiet_update, &run, &rom, "arrows");
+            assert!(failure.is_none(), "{failure:?}");
+        }
+
+        #[test]
+        fn pilot_ability_lookup_matches_the_rom() {
+            let Some(_guard) = setup() else { return };
+            const SET: u32 = 0x0203_F700;
+            let mut found = 0;
+            for case in 0..6000u32 {
+                let mut next = random_from(6700 + case);
+                let kind = case % 45;
+                for slot in 0..10 {
+                    wr8(SET + 8 + slot, if next(3) == 0 { kind as u8 } else { next(45) as u8 });
+                    wr16(SET + 18 + slot * 2, next(6) as u16);
+                }
+                // weapon flags, and weapon numbers for the kinds that list them
+                let context = if next(2) == 0 { next(32) } else { next(200) };
+                let c = unsafe { title_screen::find_ability_value(SET, kind as i32, context as i32) };
+                let rom = crate::thumb::Cpu::call(0x080E_74F0, &[SET, kind, context], &mut RomHost) as i32;
+                assert_eq!(c, rom, "case {case} kind {kind} context {context}");
+                found += u32::from(c != 0);
+            }
+            assert!(found > 1000);
+            assert_eq!(unsafe { title_screen::find_ability_value(0, 3, 1) }, 0);
         }
 
         #[test]

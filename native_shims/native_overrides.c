@@ -1055,11 +1055,6 @@ void BuildScreenTransitionFrame(void) {
     }
 }
 
-void UpdateBattleScanlineWindowDisplay(s32 begin_frame) asm("func_080D2050");
-void UpdateBattleScanlineWindowDisplay(s32 begin_frame) {
-    (void)begin_frame;
-}
-
 /* --------------------------------------------------------------------------
  * 8. Window / Font UI Overrides (64-bit safe)
  * -------------------------------------------------------------------------- */
