@@ -11849,6 +11849,81 @@ mod tests {
         }
 
         #[test]
+        fn equipment_shop_matches_the_rom() {
+            let Some(_guard) = setup() else { return };
+            unsafe extern "C" {
+                #[link_name = "func_080B7390"]
+                fn run_equipment_shop();
+            }
+            let mut failures: Vec<String> = Vec::new();
+            let mut next = random_from(1500);
+            let mut spent = 0;
+            let mut earned = 0;
+            for case in 0..80u32 {
+                stage_menus(case);
+                wr32(0x0202_1690, 6 + next(2));
+                wr8(0x0203_2B98, next(8) as u8);
+                let money = [0, 50, 3000, 100_000, 9_999_999][next(5) as usize];
+                wr32(0x0202_82E8, money);
+                for part in 0..256 {
+                    let held = if case % 7 == 0 || next(12) != 0 { 0 } else { [1, 2, 50, 99][next(4) as usize] };
+                    wr8(0x0202_8218 + part, held);
+                }
+                shopping_keys(&mut next);
+                // START brings up the help
+                for key in MENU_KEY_SCRIPT.lock().unwrap().iter_mut() {
+                    if *key == 0x200 {
+                        *key = 8;
+                    }
+                }
+                wr8(0x0203_0664, next(3) as u8);
+                if case % 10 == 1 {
+                    // sell the only part held
+                    for part in 0..256 {
+                        wr8(0x0202_8218 + part, u8::from(part == 3));
+                    }
+                    let mut keys = vec![0, 0];
+                    for key in [0x80, 1, 1, 1, 1, 1] {
+                        keys.extend([key, 0, 0, 0]);
+                    }
+                    *MENU_KEY_SCRIPT.lock().unwrap() = keys;
+                }
+                let price_address = 0x087A_2390 + 3 * 4;
+                let price = rd32(price_address);
+                if case % 10 == 2 || case % 10 == 3 {
+                    for part in 0..256 {
+                        wr8(0x0202_8218 + part, 0);
+                    }
+                    let mut keys = vec![0, 0];
+                    let presses: &[u16] = if case % 10 == 2 {
+                        // sell so many that the total is more than the window holds
+                        wr8(0x0202_8218 + 3, 99);
+                        wr32(price_address, 500_000);
+                        &[0x80, 1, 1, 0x20, 1, 1]
+                    } else {
+                        // sell the bottom one of two
+                        wr8(0x0202_8218 + 3, 1);
+                        wr8(0x0202_8218 + 5, 1);
+                        &[0x80, 1, 0x80, 1, 1, 1]
+                    };
+                    for &key in presses {
+                        keys.extend([key, 0, 0, 0]);
+                    }
+                    *MENU_KEY_SCRIPT.lock().unwrap() = keys;
+                }
+                let c = || unsafe { run_equipment_shop() };
+                failures.extend(compare_shop(&c, 0x080B_7390, &format!("case {case}")));
+                wr32(price_address, price);
+                let after = rd32(0x0202_82E8);
+                spent += u32::from(after < money);
+                earned += u32::from(after > money);
+                assert!(failures.len() < 4, "{failures:#?}");
+            }
+            assert!(failures.is_empty(), "{failures:#?}");
+            assert!(spent > 5 && earned > 5, "spent {spent}, earned {earned}");
+        }
+
+        #[test]
         fn presenting_battle_results_matches_the_rom() {
             let Some(_guard) = setup() else { return };
             let mut destroyed = 0;
