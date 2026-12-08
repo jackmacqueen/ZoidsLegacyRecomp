@@ -1081,6 +1081,9 @@ extern void RunEquipmentShop(void) asm("func_080B7390");
 extern void RunZoidsLab(void) asm("func_080BA588");
 extern void RunBattle(void) asm("func_080BBA04");
 extern void RunBattleScene(void) asm("func_080CD6D8");
+extern void RunZoidFormChangeScene(void) asm("func_080CFEE4");
+extern void RunClearDataSave(void) asm("func_080A68F0");
+extern void RunCredits(void) asm("func_080E5000");
 extern uint32_t g_initial_mode_override;
 void RunGameStateMachine(void) {
     ResetEquipmentStatBufferDepth();
@@ -1114,6 +1117,8 @@ void RunGameStateMachine(void) {
             RunBattle();
         } else if (mode == 10u) {
             RunBattleScene();
+        } else if (mode == 11u) {
+            RunZoidFormChangeScene();
         } else if (mode == 12u) {
             RunTownMap();
         } else if (mode == 15u) {
@@ -1122,6 +1127,10 @@ void RunGameStateMachine(void) {
             *(volatile u32 *)GBA_PTR(0x02021690u) = (*(volatile u8 *)GBA_PTR(0x02032E5Cu) == 1u) ? 4u : 2u;
         } else if (mode == 17u) {
             RunLoadGame();
+        } else if (mode == 18u) {
+            RunClearDataSave();
+        } else if (mode == 19u) {
+            RunCredits();
         } else if (mode == 0xFFFFFFFFu) {
             YieldTaskForUpdates(1);
         } else {

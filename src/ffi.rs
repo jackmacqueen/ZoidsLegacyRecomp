@@ -663,6 +663,87 @@ mod tests {
         }
     }
 
+    /// The host runs the screens that used to be missing, and each one hands on
+    /// to the next mode by itself.
+    #[test]
+    fn headless_form_change_and_ending_screens_run_to_the_next_mode() {
+        let _guard = ENGINE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        init_at_idle();
+        if !is_rom_loaded() {
+            return;
+        }
+        // waits for the mode to change from `mode`, pressing `key` meanwhile
+        let leaves = |mode: u32, key: u16| {
+            for frame in 0..20_000 {
+                if game_mode() != mode {
+                    return Some(frame);
+                }
+                if key != 0 {
+                    pulse_key(key, 2, 14);
+                } else {
+                    tick_idle(1);
+                }
+            }
+            None
+        };
+
+        // a battle at its main menu, then a form change for its first unit
+        unsafe {
+            initialize_new_game_player_state();
+            let stored = add_player_zoid_with_pilot(1, 0, 1);
+            assign_zoid_to_player_team(0, stored);
+            set_ewram_u8(0x0203_0664, 1);
+            set_ewram_u32(0x0203_0558, 0xFF00);
+            set_ewram_u32(0x0202_1690, 9);
+        }
+        tick_idle(5);
+        unsafe {
+            set_ewram_u8(0x0203_0664, 2);
+            set_ewram_u32(0x0203_0558, 0);
+        }
+        for _ in 0..120 {
+            if ewram_u32(0x0203_0558) == 0x50 {
+                break;
+            }
+            pulse_key(KEY_A, 2, 6);
+        }
+        unsafe {
+            set_ewram_u8(0x0203_4B4C + 0x27A4, 0);
+            set_ewram_u8(0x0203_4B4C + 0x27A5, 0);
+            set_ewram_u8(0x0203_4B4C + 0x270E, 27);
+            set_ewram_u32(0x0202_1690, 11);
+        }
+        // the menu notices the change once it is closed
+        pulse_key(KEY_A, 2, 30);
+        assert_eq!(game_mode(), 11);
+        let frames = leaves(11, 0);
+        assert_eq!(game_mode(), 9, "the form change should return to the battle by itself ({frames:?})");
+        // no button was pressed to skip, so the background task only ends the scene
+        // after the closing flash, which follows the whole animation
+        assert_eq!(ewram_u8(0x0203_3FCC), 1, "after {frames:?} frames");
+        eprintln!("form change: {frames:?} frames");
+
+        // each ending screen leaves a mark: the credits seen, the clear data saved
+        for (mode, next, key, mark) in [(19u32, 0u32, 0u16, 0x0202_1694u32), (18, 0xFFFF_FFFF, KEY_A, 0x0202_1699)] {
+            init_at_idle();
+            unsafe {
+                initialize_new_game_player_state();
+                set_ewram_u8(mark, 0);
+                set_ewram_u32(0x0202_1690, mode);
+            }
+            for _ in 0..200 {
+                if game_mode() == mode {
+                    break;
+                }
+                pulse_key(KEY_B, 2, 10);
+            }
+            let frames = leaves(mode, key);
+            assert_eq!(game_mode(), next, "mode {mode} after {frames:?} frames");
+            assert_eq!(ewram_u8(mark), 1, "mode {mode} after {frames:?} frames");
+            eprintln!("mode {mode}: {frames:?} frames");
+        }
+    }
+
     #[test]
     fn headless_battle_shows_unit_status_on_l_and_r() {
         let _guard = ENGINE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
@@ -10713,6 +10794,176 @@ mod tests {
             }
             assert!(failures.is_empty(), "{failures:#?}");
             println!("SHARD:done");
+        }
+
+        mod ending_modes {
+            unsafe extern "C" {
+                #[link_name = "func_080CFEE4"]
+                pub fn form_change();
+                #[link_name = "func_080A68F0"]
+                pub fn clear_data_save();
+                #[link_name = "func_080E5000"]
+                pub fn credits();
+                #[link_name = "func_08092D8C"]
+                pub fn start_task(slot: u8, code: usize);
+                #[link_name = "func_08092E0C"]
+                pub fn stop_task(slot: u8);
+                #[link_name = "func_08094098"]
+                pub fn write_save_0() -> u8;
+                #[link_name = "func_080940AC"]
+                pub fn write_save_1() -> u8;
+                #[link_name = "func_080940C0"]
+                pub fn write_save_2() -> u8;
+                #[link_name = "func_080940D4"]
+                pub fn write_save_3() -> u8;
+                #[link_name = "func_080940E8"]
+                pub fn write_save_4() -> u8;
+                #[link_name = "func_080940FC"]
+                pub fn write_save_5() -> u8;
+                #[link_name = "func_0809C1D4"]
+                pub fn load_game();
+            }
+        }
+
+        /// CommandHost, with tasks and the save chip (which the interpreter cannot
+        /// write) handled by the host.
+        struct ModeHost(extern "C" fn());
+        impl crate::thumb::Host for ModeHost {
+            fn call(&mut self, address: u32, args: [u32; 4]) -> Option<u32> {
+                use ending_modes::*;
+                unsafe {
+                    match address {
+                        0x0809_2D8C => start_task(args[0] as u8, args[1] as usize),
+                        0x0809_2E0C => stop_task(args[0] as u8),
+                        0x0809_4098 => return Some(write_save_0().into()),
+                        0x0809_40AC => return Some(write_save_1().into()),
+                        0x0809_40C0 => return Some(write_save_2().into()),
+                        0x0809_40D4 => return Some(write_save_3().into()),
+                        0x0809_40E8 => return Some(write_save_4().into()),
+                        0x0809_40FC => return Some(write_save_5().into()),
+                        0x0809_C1D4 => load_game(),
+                        _ => return CommandHost(self.0).call(address, args),
+                    }
+                }
+                Some(0)
+            }
+            fn call_with_stack(&mut self, address: u32, args: [u32; 4], sp: u32) -> Option<u32> {
+                if address == 0x080E_D17C {
+                    (self.0)();
+                    return Some(0);
+                }
+                // destroying no sprite group reads open bus on the GBA
+                if address == 0x0809_5114 && args[0] == 0 {
+                    return Some(0);
+                }
+                match address {
+                    0x0809_2D8C | 0x0809_2E0C | 0x0809_4098..=0x0809_40FC | 0x0809_C1D4 => self.call(address, args),
+                    _ => CommandHost(self.0).call_with_stack(address, args, sp),
+                }
+            }
+            fn call_pointer(&mut self, target: u32, args: [u32; 4]) -> u32 {
+                RomHost.call_pointer(target, args)
+            }
+        }
+
+        /// The wait at which the form change's background task would report a button.
+        static SKIP_AT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+        extern "C" fn form_change_update() {
+            command_update();
+            if UPDATE_TRACE.lock().unwrap().len() as u32 >= SKIP_AT.load(std::sync::atomic::Ordering::Relaxed) {
+                wr8(0x0203_3FCC, 1);
+            }
+        }
+
+        /// Only the screen fades move on while the credits scroll.
+        extern "C" fn credits_update() {
+            trace_update();
+            if UPDATE_TRACE.lock().unwrap().len() % 5 == 0 {
+                wr8(0x0300_5F70, 0);
+            }
+        }
+
+        extern "C" fn clear_data_update() {
+            pulse_event_update();
+            if UPDATE_TRACE.lock().unwrap().len() % 5 == 0 {
+                wr8(0x0300_5F70, 0);
+            }
+        }
+
+        fn compare_mode(update: extern "C" fn(), address: u32, c: unsafe extern "C" fn(), what: &str) -> Option<String> {
+            let run = || unsafe { c() };
+            let rom = || {
+                crate::thumb::Cpu::call(address, &[], &mut ModeHost(update));
+            };
+            compare_runs(update, &run, &rom, what)
+        }
+
+        #[test]
+        fn zoid_form_change_scene_matches_the_rom() {
+            let Some(_guard) = setup() else { return };
+            let mut failures = Vec::new();
+            for case in 0..32u32 {
+                let mut next = random_from(6100 + case);
+                stage_battle_results(case);
+                let side = case % 2;
+                let slot = next(6);
+                // let some run on to the end, and skip others part of the way
+                let skip = if case < 8 { 900 } else { next(260) };
+                SKIP_AT.store(skip, std::sync::atomic::Ordering::Relaxed);
+                wr8(BATTLE_STATE + 0x27A4, side as u8);
+                wr8(BATTLE_STATE + 0x27A5, slot as u8);
+                wr8(unit_addr(side, slot), [11u8, 17, 25, 64][next(4) as usize]);
+                wr8(unit_addr(side, slot) + 1, next(2) as u8);
+                wr8(BATTLE_STATE + 0x270E, [27u8, 66, 12, 18][next(4) as usize]);
+                wr8(0x0203_2EF8, 1 + next(20) as u8);
+                wr8(0x0203_3F35, 1);
+                failures.extend(compare_mode(form_change_update, 0x080C_FEE4, ending_modes::form_change,
+                                             &format!("case {case} side {side} skip {skip}")));
+                assert!(failures.len() < 4, "{failures:#?}");
+            }
+            assert!(failures.is_empty(), "{failures:#?}");
+        }
+
+        #[test]
+        fn clear_data_save_matches_the_rom() {
+            let Some(_guard) = setup() else { return };
+            let mut failures = Vec::new();
+            for case in 0..12u32 {
+                let mut next = random_from(6200 + case);
+                stage_battle_rewards(case);
+                PULSE_ANSWER.store(case % 3, std::sync::atomic::Ordering::Relaxed);
+                if case % 4 != 3 {
+                    // the departing ally, sometimes already gone
+                    let pilot = 0x0202_7378 + (1 + next(52)) * 64;
+                    wr8(pilot, 30);
+                    wr8(pilot + 1, 1 + next(8) as u8);
+                    wr16(pilot + 2, if case % 8 == 6 { 4 } else { 6 });
+                }
+                wr16(0x0202_ECF4, 55);
+                for actor in 0..14 {
+                    wr32(0x0202_ECF4 + 56 + actor * 20, next(1000));
+                }
+                for flag in 0..6 {
+                    wr8(0x0202_1699 + flag, 0);
+                }
+                wr8(0x0202_1770, 0);
+                wr8(0x0300_5F70, 0);
+                wr16(0x0300_000E, 0);
+                failures.extend(compare_mode(clear_data_update, 0x080A_68F0, ending_modes::clear_data_save, &format!("case {case}")));
+                assert!(failures.len() < 4, "{failures:#?}");
+            }
+            assert!(failures.is_empty(), "{failures:#?}");
+        }
+
+        #[test]
+        fn credits_match_the_rom() {
+            let Some(_guard) = setup() else { return };
+            stage_battle_rewards(1);
+            wr8(0x0300_5F70, 0);
+            let failure = compare_mode(credits_update, 0x080E_5000, ending_modes::credits, "credits");
+            assert!(failure.is_none(), "{failure:?}");
+            assert!(UPDATE_TRACE.lock().unwrap().len() > 7000, "the credits did not scroll all the way");
         }
 
         #[test]

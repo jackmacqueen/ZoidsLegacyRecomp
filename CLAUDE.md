@@ -18,7 +18,7 @@ Read `DESHIMMING_GUIDE.md` for the full breakdown of which shims stay permanentl
 - **Keep permanently (do NOT de-shim):** `native_bridge.c`, `bios_shims.c`, `task_scheduler.c`, `audio_stubs.c`, `sram_and_menus.c`, and the hardware/64-bit ABI bridges in `native_overrides.c`.
 - A shim silently wins over a decomp definition of the same `func_08...` symbol (the link does not fail), even in a "permanent" file. Empty `UnlockZoidData` and `AddZoidCoresToInventory` stubs hid the compiled ones this way. When porting or debugging, check `native_shims/` for the address too.
 - This also happens with wrong shims, not just empty ones: a hand-written `DetachPlayerPilotFromZoid` in `sram_and_menus.c` used the wrong record offsets and corrupted the save whenever a pilot left a Zoid.
-- Calls that pass too few arguments are garbage on the host (`RemovePlayerZoid`, `DrawPlayerZoidTeamDetails` and `AppendString` did, fixed). Suspected remaining ones, unchecked against the ROM: `IsFieldTerrainBlockedForActorModel` in `field/get_packed_field_map_cell_collision.c`, `InsertScanlineEvent` in `field/initialize_field_bg3_scanline_event.c`, `RequestFieldActorPositionSwap` in `field/update_player_field_actor_control.c`. `ApplyBattlePassiveEquipmentEffects` dropped its "passive" argument the same way (fixed, found by the ROM comparison).
+- Calls that pass too few arguments are garbage on the host (`RemovePlayerZoid`, `DrawPlayerZoidTeamDetails`, `AppendString` and `ApplyBattlePassiveEquipmentEffects` did, all fixed). Before reporting one, check `build.rs`: it patches many such calls in the vendor sources at build time (so does the `sp`/`outgoing` spawn in `run_field.c`), and the file under `vendor/` still looks wrong. Look at the generated copy under `target/` to see what is compiled.
 
 ### Deck commands: ported
 `battle/deck_commands/` holds the selection screens, `PrepareBattleDeckCommandData` (the choices a command needs) and `ExecuteBattleDeckCommand` (all 51 commands), with shared `deck_command_battle.h`. Compared with the ROM: `deck_command_screens_match_the_rom`, `deck_command_unit_helpers_match_the_rom`, `preparing_deck_commands_matches_the_rom`, `every_deck_command_matches_the_rom`. `headless_deck_commands_play_through_the_battle` picks an instant, an attacking, a scene and a combining command through the real menus and plays on to the unit turns.
@@ -57,6 +57,9 @@ A call-graph check misses these, and a missing one aborts under `ZOIDS_STRICT_CA
 ### Pulse story commands: ported
 `events/commands/` growth offer, level up and effect grant (shared `pulse_event_command.h`) and the armor shop command, compared with the ROM (`pulse_event_commands_match_the_rom`). Event commands that jump (`SeekEventCommand` to a label such as 127 or 128) need that label in a test's script bytes, or the search never ends.
 
+### Form change, clear data and credits: ported
+`game/modes/run_zoid_form_change_scene.c`, `run_clear_data_save.c` and `run_credits.c` (modes 11, 18, 19) are compared with the ROM (`zoid_form_change_scene_matches_the_rom`, `clear_data_save_matches_the_rom`, `credits_match_the_rom`) and run through the host dispatcher (`headless_form_change_and_ending_screens_run_to_the_next_mode`). A new game mode also needs a case in the host's own `RunGameStateMachine` (`native_overrides.c`), which idles on any mode it does not list. Still unlisted: link battle and trade (13, 14) and the challenge menu (16).
+
 ### Challenge mode
 Not reachable: `RunChallengeMenu` is not compiled, and neither is the `InitializeChallengeBattleUnits` it calls. Port them together.
 
@@ -89,7 +92,7 @@ cargo test
 ```
 - `.cargo/config.toml` sets `ZOIDS_STRICT_CALLBACKS = "1"` by default.
 - Speed: tests build the Rust at `opt-level = 1` and the build script at 2, while the C stays at `-O0` in debug builds (`new_c_build` in `build.rs`) and compiles in parallel. Tests share one GBA memory, so they run one at a time under `ENGINE_LOCK`; a slow comparison can split itself over child processes with `shard_across_processes`.
-- `build.rs` must pass `run_static_porting_checks()` with zero warnings, and all 370 tests (`ppu::tests::*`, `ffi::tests::*`, and `ffi::tests::battle_c::*`) must pass.
+- `build.rs` must pass `run_static_porting_checks()` with zero warnings, and all 374 tests (`ppu::tests::*`, `ffi::tests::*`, and `ffi::tests::battle_c::*`) must pass.
 - `ffi::tests::battle_c::*` (in `src/ffi.rs`) call the ported battle C directly through FFI by `func_08...` alias and poke/read GBA memory at its real fixed addresses (RAM, ROM, sprites). When you port a function, add tests there; a good check is to mutate the C and confirm a test fails (beware equivalent mutants). They `return` early if no ROM is loaded, so a missing `ZoidsLegacy.gba` makes them pass vacuously.
 - Known open question: `AddBattleEffect`'s slot scan can reach index 32 (one past `effects[]`) because it wraps only when `slot > 0x1F`; the C matches the m2c output but is untested for a full table.
 
