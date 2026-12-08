@@ -37,6 +37,7 @@ const DECOMP_M1_SOURCES: &[&str] = &[
     "battle/combinations/animate_battle_combination_departure.c",
     "battle/combinations/animate_battle_combination_arrival.c",
     "battle/combinations/reset_battle_combination_presentation.c",
+    "events/commands/event_combine_battle_zoids.c",
     "battle/deck_commands/append_deck_command_catalog_rows.c",
     "battle/deck_commands/append_selected_deck_command_rows.c",
     "battle/deck_commands/edit_player_deck_commands.c",

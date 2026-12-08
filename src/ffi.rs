@@ -10410,6 +10410,10 @@ mod tests {
         }
 
         fn compare_command(rom_address: u32, c: EventCommand, bytes: &[u8], what: &str) -> Option<String> {
+            compare_command_with(command_update, rom_address, c, bytes, what)
+        }
+
+        fn compare_command_with(update: extern "C" fn(), rom_address: u32, c: EventCommand, bytes: &[u8], what: &str) -> Option<String> {
             for (i, &b) in bytes.iter().chain([0u8; 8].iter()).enumerate() {
                 wr8(SCRIPT_SCRATCH + i as u32, b);
             }
@@ -10419,7 +10423,7 @@ mod tests {
                 let mut cursor = SCRIPT_SCRATCH as usize as *const u8;
                 unsafe { c(0, &mut cursor) };
             };
-            compare_waiting(command_update, &run, rom_address, &[0, SCRIPT_CURSOR_SCRATCH], what)
+            compare_waiting(update, &run, rom_address, &[0, SCRIPT_CURSOR_SCRATCH], what)
         }
 
         #[test]
@@ -10641,6 +10645,78 @@ mod tests {
                     wr32(0x0300_33DC, [150, 91, 70, 89][case]);
                     failures.extend(compare_waiting(combination_update, &|| unsafe { arrival(side) }, 0x080C_3050, &[u32::from(side)], &format!("{what} arrival")));
                 }
+            }
+            assert!(failures.is_empty(), "{} failures, first: {:#?}", failures.len(), &failures[..failures.len().min(8)]);
+        }
+
+        /// Everything a fusion cutscene waits for happens every so often.
+        extern "C" fn fusion_update() {
+            if ROM_SIDE.load(std::sync::atomic::Ordering::Relaxed) {
+                rom_update();
+            } else {
+                host_update();
+            }
+            let n = UPDATE_TRACE.lock().unwrap().len();
+            assert!(n < 3000, "the cutscene never finishes");
+            if n % 17 == 9 {
+                wr8(0x0300_5F70, 0);
+            }
+            if n % 29 == 7 {
+                wr8(0x0203_3FD0, 0);
+            } else if n % 29 == 10 {
+                wr8(0x0203_3FD0, 1); // still playing when the screen starts to cover it
+            }
+            wr8(0x0300_5F72, rd8(0x0300_5F71).wrapping_sub((n % 5 != 0) as u8));
+            wr8(0x0203_2F62, (n % 13 == 5) as u8);
+        }
+
+        #[test]
+        fn fusing_zoids_in_a_story_battle_matches_the_rom() {
+            unsafe extern "C" {
+                #[link_name = "func_080A53EC"]
+                fn combine(slot: u8, cursor: *mut *const u8) -> i32;
+            }
+            let Some(_guard) = setup() else { return };
+            // (combined model, units of the side before the fusion)
+            let cases: [(u8, [u8; 6]); 17] = [
+                (71, [70, 25, 70, 83, 11, 83]),
+                (71, [25, 70, 5, 11, 83, 0]),
+                (118, [115, 115, 115, 127, 127, 127]),
+                (128, [119, 120, 25, 121, 122, 5]),
+                (128, [25, 120, 119, 5, 122, 121]),
+                (129, [123, 124, 123, 125, 126, 125]),
+                (130, [119, 120, 122, 124, 125, 126]),
+                (130, [119, 120, 122, 124, 125, 25]),
+                (131, [119, 120, 25, 5, 11, 17]),
+                (131, [25, 119, 120, 120, 119, 5]),
+                (131, [25, 5, 11, 17, 119, 120]),
+                (131, [25, 5, 11, 119, 120, 17]),
+                (151, [123, 126, 25, 5, 11, 17]),
+                (151, [25, 5, 11, 17, 126, 123]),
+                (151, [5, 126, 123, 123, 126, 5]),
+                (25, [119, 120, 119, 120, 119, 120]),
+                // two pairs that share a Zoid
+                (131, [120, 119, 120, 5, 11, 17]),
+            ];
+            let mut failures = Vec::new();
+            for (i, (model, units)) in cases.into_iter().enumerate() {
+                let side = (i % 2) as u8;
+                stage_battle_rewards(i as u32);
+                // side 1 is staged one place round
+                let mut models = units;
+                if side == 1 {
+                    for k in 0..6 {
+                        models[k] = units[(k + 5) % 6];
+                    }
+                }
+                stage_combination_units(models);
+                wr8(0x0203_0664, (i % 3 == 0) as u8);
+                wr32(0x0300_33DC, 100);
+                wr8(0x0203_055D, (i % 4) as u8);
+                wr8(0x0203_3F34, 1);
+                wr8(0x0202_18E4 + 0x6809, (i % 2) as u8);
+                let pilot = if i % 5 == 0 { 75 } else { 1 + i as u8 };
+                failures.extend(compare_command_with(fusion_update, 0x080A_53EC, combine, &[0, model, pilot, side], &format!("case {i}, model {model}")));
             }
             assert!(failures.is_empty(), "{} failures, first: {:#?}", failures.len(), &failures[..failures.len().min(8)]);
         }

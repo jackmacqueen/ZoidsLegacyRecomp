@@ -51,10 +51,10 @@ The submodule commit `95e42e3` ("Native", before the ROM comparison tests existe
 - The BIOS copy shims silently skip addresses outside the GBA range. Game stacks are inside it; a test thread's stack is not, so run C that fills from a local through `on_game_stack` in tests.
 
 ### Cutscene battle commands and Zoid body sprites: ported
-The story script commands that stage a battle scene (`events/commands/event_battle_scene_command.h`) and the body-part sprite callbacks of Zero Schneider, Berserk Fury, Strum Fury, RR Pile Bunker, Cannonry Molga and Blitz Tiger (`graphics/zoid_body_callbacks.h`) are compiled and compared against the ROM.
+The story script commands that stage a battle scene (`events/commands/event_battle_scene_command.h`) and the body-part sprite callbacks of Zero Schneider, Berserk Fury, Strum Fury, RR Pile Bunker, Cannonry Molga and Blitz Tiger (`graphics/zoid_body_callbacks.h`) are compiled and compared against the ROM. So is `EventCombineBattleZoids`, the fusion cutscene.
 
 ### Functions only reached through ROM pointers
-A call-graph check misses these, and a missing one aborts under `ZOIDS_STRICT_CALLBACKS`. To find them, scan the ROM for words equal to `address | 1` of a `source-map.csv` function that the built binary does not define. Still missing (besides audio, serial link and dead code): the event commands `EventOpenArmorShop`, `EventOfferPulseEmotionGrowth`, `EventLevelUpPulse`, `EventGrantPulseEffect`, `EventCallSceneFunction`, `EventCombineBattleZoids`, and the story scenes in `events/scenes/` that `EventCallSceneFunction` runs.
+A call-graph check misses these, and a missing one aborts under `ZOIDS_STRICT_CALLBACKS`. To find them, scan the ROM for words equal to `address | 1` of a `source-map.csv` function that the built binary does not define. Still missing (besides audio, serial link and dead code): the event commands `EventOpenArmorShop`, `EventOfferPulseEmotionGrowth`, `EventLevelUpPulse`, `EventGrantPulseEffect`, `EventCallSceneFunction`, and the story scenes in `events/scenes/` that `EventCallSceneFunction` runs.
 
 ### Null-pilot reads
 The GBA tolerates reading through a null pilot pointer (protected BIOS memory); the host segfaults. `RecalculateBattleUnitStats` is guarded for the disabled-pilot case. Watch for the same pattern in ports.
@@ -82,7 +82,7 @@ cargo test
 ```
 - `.cargo/config.toml` sets `ZOIDS_STRICT_CALLBACKS = "1"` by default.
 - Speed: tests build the Rust at `opt-level = 1` and the build script at 2, while the C stays at `-O0` in debug builds (`new_c_build` in `build.rs`) and compiles in parallel. Tests share one GBA memory, so they run one at a time under `ENGINE_LOCK`; a slow comparison can split itself over child processes with `shard_across_processes`.
-- `build.rs` must pass `run_static_porting_checks()` with zero warnings, and all 343 tests (`ppu::tests::*`, `ffi::tests::*`, and `ffi::tests::battle_c::*`) must pass.
+- `build.rs` must pass `run_static_porting_checks()` with zero warnings, and all 344 tests (`ppu::tests::*`, `ffi::tests::*`, and `ffi::tests::battle_c::*`) must pass.
 - `ffi::tests::battle_c::*` (in `src/ffi.rs`) call the ported battle C directly through FFI by `func_08...` alias and poke/read GBA memory at its real fixed addresses (RAM, ROM, sprites). When you port a function, add tests there; a good check is to mutate the C and confirm a test fails (beware equivalent mutants). They `return` early if no ROM is loaded, so a missing `ZoidsLegacy.gba` makes them pass vacuously.
 - Known open question: `AddBattleEffect`'s slot scan can reach index 32 (one past `effects[]`) because it wraps only when `slot > 0x1F`; the C matches the m2c output but is untested for a full table.
 
