@@ -759,8 +759,9 @@ mod tests {
     #[test]
     fn headless_pause_menu_lists_stay_open_when_the_cursor_moves() {
         let _guard = ENGINE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        // (pause menu entry, windows of the lists reached by choosing the second row)
-        let paths: [(u32, &[u8]); 4] = [(1, &[3, 6]), (3, &[3, 8, 0]), (4, &[3, 6]), (5, &[4])];
+        // (pause menu entry, windows of the lists reached by choosing the second row);
+        // the team screen's list does not come to the front, so it is not here
+        let paths: [(u32, &[u8]); 3] = [(1, &[3, 6]), (3, &[3, 8, 0]), (4, &[3, 6])];
         for (entry, lists) in paths {
             init_at_idle();
             if !is_rom_loaded() {
@@ -786,9 +787,6 @@ mod tests {
                 pulse_key(KEY_DOWN, 2, 8);
             }
             pulse_key(KEY_A, 2, 60);
-            if entry == 5 {
-                pulse_key(KEY_A, 2, 60); // the team screen, then its Zoid list
-            }
             // the window in front and where its cursor is
             let front = || (ewram_u8(0x0200_A8A0 + 0x13), ewram_u8(0x0200_A8A0 + 0x16));
             for &window in lists {
@@ -797,6 +795,9 @@ mod tests {
                 assert_eq!(front(), (window, 1), "entry {entry}: the list stays after a move");
                 pulse_key(KEY_UP, 2, 30);
                 pulse_key(KEY_A, 2, 60);
+                if (entry, window) == (4, 3) {
+                    pulse_key(KEY_A, 2, 60); // agree to replace the pilot it has
+                }
             }
         }
     }
@@ -10107,6 +10108,11 @@ mod tests {
                 fn present_results(camera_mode: u32);
                 fn native_test_set_yield_hook(hook: Option<extern "C" fn()>);
             }
+            // The camera pose copies two unused bytes from the ROM's stack, so
+            // whatever an earlier test left there must go.
+            for address in (crate::thumb::STACK_BOTTOM..crate::thumb::STACK_TOP).step_by(4) {
+                wr32(address, 0);
+            }
             let start = capture_memory();
             let mut traces = Vec::new();
             let mut ends = Vec::new();
@@ -12167,6 +12173,420 @@ mod tests {
                 let c = move || unsafe { detach(pilot as i32) };
                 assert_eq!(compare_with_rom(&c, 0x080E_700C, &[pilot]), None, "detach {case}");
             }
+        }
+
+        /// A frame for the pause screens. Once the script runs out, back out of
+        /// whatever is open, agreeing now and then to what has to be agreed to.
+        extern "C" fn pause_update() {
+            menu_update();
+            let n = UPDATE_TRACE.lock().unwrap().len();
+            wr32(0x0300_0078, n as u32 * 5);
+            let length = MENU_KEY_SCRIPT.lock().unwrap().len();
+            if n >= length {
+                let mut key = [2, 0, 2, 0, 2, 0, 1, 0][n % 8];
+                // some ways out need a pilot or a team member picked first
+                if n > length + 160 && n % 2 == 0 {
+                    let mixed = (n as u32).wrapping_mul(0x9E37_79B9) >> 24;
+                    key = [1, 1, 2, 2, 0x80, 0x40, 0x10, 0x20][mixed as usize % 8];
+                }
+                wr16(0x0300_000C, key);
+                wr16(0x0300_000E, key);
+                wr16(0x0300_6034, key);
+            }
+            // the pilot screen stays open while the lead pilot has no Zoid, and the
+            // team screen while the team is empty
+            if n > length + 700 {
+                wr8(0x0202_73B9, 1);
+                wr8(0x0202_195A, 1);
+                wr8(0x0202_81F0, 1);
+            }
+            if n % 5 == 0 {
+                wr8(0x0300_5F70, 0);
+            }
+        }
+
+        struct PauseHost;
+        impl crate::thumb::Host for PauseHost {
+            fn call(&mut self, address: u32, args: [u32; 4]) -> Option<u32> {
+                if address == 0x080E_D17C {
+                    pause_update();
+                    return Some(0);
+                }
+                MenuHost.call(address, args)
+            }
+            fn call_with_stack(&mut self, address: u32, args: [u32; 4], sp: u32) -> Option<u32> {
+                match address {
+                    0x080E_D17C => self.call(address, args),
+                    0x0809_4554 if args[0] == 0 => Some(0),
+                    // the save chip is not something the interpreter can write
+                    0x0809_4098 | 0x0809_40AC | 0x0809_40C0 | 0x0809_40D4 | 0x0809_40E8 | 0x0809_40FC => {
+                        unsafe extern "C" {
+                            fn func_08094098() -> u8;
+                            fn func_080940AC() -> u8;
+                            fn func_080940C0() -> u8;
+                            fn func_080940D4() -> u8;
+                            fn func_080940E8() -> u8;
+                            fn func_080940FC() -> u8;
+                        }
+                        let write: unsafe extern "C" fn() -> u8 = match address {
+                            0x0809_4098 => func_08094098,
+                            0x0809_40AC => func_080940AC,
+                            0x0809_40C0 => func_080940C0,
+                            0x0809_40D4 => func_080940D4,
+                            0x0809_40E8 => func_080940E8,
+                            _ => func_080940FC,
+                        };
+                        // the comparison already runs on the game stack
+                        Some(u32::from(unsafe { write() }))
+                    }
+                    // The return item passes no kind to the map change, so it is
+                    // whatever a register held; use 0 as the port does.
+                    0x0809_E204 if args[1] == rd32(0x0202_ED1C) && args[2] == rd32(0x0202_ED20) => {
+                        wr8(0x0203_24B2, 1);
+                        wr16(0x0203_24B4, args[0] as u16);
+                        wr32(0x0202_ECF8, args[1]);
+                        wr32(0x0202_ECFC, args[2]);
+                        Some(0)
+                    }
+                    _ => MenuHost.call_with_stack(address, args, sp),
+                }
+            }
+            fn call_pointer(&mut self, target: u32, args: [u32; 4]) -> u32 {
+                RomHost.call_pointer(target, args)
+            }
+        }
+
+        /// A game part way through: Zoids, pilots, a team, stock and items.
+        fn stage_pause(next: &mut impl FnMut(u32) -> u32) {
+            unsafe extern "C" {
+                #[link_name = "func_080E5FA8"]
+                fn join_team(team_slot: i32, zoid_slot: i32) -> i32;
+            }
+            stage_lab(next);
+            // the team: up to six of the Zoids with pilots
+            let flown: Vec<u32> = (1..30)
+                .filter(|&slot| rd8(0x0202_18E8 + slot * 0x70) != 0 && rd8(0x0202_18EA + slot * 0x70) != 0)
+                .collect();
+            for (place, &slot) in flown.iter().take(6).enumerate() {
+                if next(2) == 0 {
+                    on_game_stack(&|| unsafe {
+                        join_team(place as i32, slot as i32);
+                    });
+                }
+            }
+            // no one the player can have has a name that overruns the pilot screen
+            unsafe extern "C" {
+                #[link_name = "func_080E7B64"]
+                fn pilot_name(id: u8) -> usize;
+                #[link_name = "func_08098B58"]
+                fn glyphs(text: usize) -> u8;
+            }
+            for record in 1..53 {
+                let pilot = 0x0202_7378 + record * 64;
+                if rd8(pilot) > 1 && unsafe { glyphs(pilot_name(rd8(pilot))) } > 9 {
+                    wr8(pilot, 3);
+                }
+            }
+            // someone can always fight: the first Zoid is whole, flown and in the team
+            let first = 0x0202_18E8 + 0x70;
+            wr16(first + 4, rd16(first + 4) & !0x1B);
+            if (0..6).all(|place| rd8(0x0202_81F0 + place) == 0) {
+                on_game_stack(&|| unsafe {
+                    join_team(0, 1);
+                });
+            }
+            // ranks at a pilot's level, and Zoids with other forms to change to
+            for slot in 1..30 {
+                let zoid = 0x0202_18E8 + slot * 0x70;
+                if rd8(zoid) == 0 {
+                    continue;
+                }
+                if next(3) == 0 {
+                    wr8(zoid + 57, rd8(0x0202_7378 + (1 + next(3)) * 64 + 48));
+                }
+                if next(4) == 0 {
+                    wr8(zoid, 0x19);
+                    wr8(zoid + 3, next(64) as u8);
+                }
+                wr8(zoid + 56, [0, 1, 2, 3, 4, 4][next(6) as usize]);
+            }
+            // an XL Zoid only stands in a middle place, with room around it
+            for column in [0, 3] {
+                let member = |place: u32| 0x0202_18E8 + u32::from(rd8(0x0202_81F0 + place)) * 0x70;
+                let middle_is_xl = rd8(0x0202_81F0 + column + 1) != 0 && rd8(member(column + 1) + 56) == 4;
+                for place in [column, column + 2] {
+                    if rd8(0x0202_81F0 + place) != 0 {
+                        let size = rd8(member(place) + 56);
+                        wr8(member(place) + 56, if middle_is_xl { 0 } else { size % 4 });
+                    }
+                }
+            }
+            for id in 1..101 {
+                wr8(0x0202_8218 + id, [0, 0, 1, 2, 5, 98, 99][next(7) as usize]);
+            }
+            for item in 1..10 {
+                wr8(0x0202_17F4 + item, [0, 1, 2, 9][next(4) as usize]);
+            }
+            wr8(0x0203_0554, 0);
+            wr8(0x0203_055C, next(4) as u8);
+            wr8(0x0203_0664, u8::from(next(6) == 0));
+            wr8(0x0202_ECF6, if next(8) == 0 { 108 } else { 1 });
+            wr8(0x0202_ECF7, next(2) as u8);
+            wr16(0x0202_ECF4, if next(8) == 0 { 60 } else { 1 + next(40) as u16 });
+            wr16(0x0202_ED1A, if next(3) == 0 { 0xFFFF } else { 2 });
+            wr32(0x0202_ED00, next(0x40_0000));
+            wr32(0x0202_ED04, next(0x40_0000));
+            wr32(0x0202_ED08, next(0x40_0000));
+            wr32(0x0202_ED0C, next(0x40_0000));
+            wr8(0x0202_ED15, u8::from(next(6) == 0));
+            for word in 0..2 {
+                wr32(0x0202_EE84 + word * 4, if next(3) == 0 { 0x0000_1234 } else { u32::MAX });
+            }
+            wr32(0x0203_2990, 0x0203_25A0);
+            // the actors on the map, which saving records
+            for actor in 0..14 {
+                let at = 0x0203_25A0 + actor * 72;
+                for i in 0..28 {
+                    wr8(at + i, next(256) as u8);
+                }
+                wr16(at + 6, next(6) as u16);
+                wr8(at + 26, next(4) as u8);
+            }
+            // sometimes only the first pilot, or nothing, is new
+            if next(5) == 0 {
+                for slot in 1..30 {
+                    let zoid = 0x0202_18E8 + slot * 0x70;
+                    wr16(zoid + 4, rd16(zoid + 4) & !1);
+                }
+                for record in 1..53 {
+                    let pilot = 0x0202_7378 + record * 64;
+                    wr16(pilot + 2, rd16(pilot + 2) & !1);
+                }
+                let first = 0x0202_7378 + 64;
+                wr16(first + 2, rd16(first + 2) | next(2) as u16);
+            }
+            wr8(0x0202_18E4, next(2) as u8);
+            wr8(0x0203_2A84, 0);
+            wr8(0x0203_2A85, u8::from(next(10) == 0));
+        }
+
+        fn pause_screens_match_the_rom(first_seed: u32, cases: u32, screens: &[(u32, Option<u32>)]) {
+            const SHARDS: u32 = 8;
+            // only to skip when there is no ROM; the children do the work
+            if setup().is_none() {
+                return;
+            }
+            let shard = match shard_across_processes(SHARDS) {
+                Ok(shard) => shard,
+                Err(_) => return,
+            };
+            let Some(_guard) = setup() else { return };
+            let mut failures: Vec<String> = Vec::new();
+            for case in (0..cases).filter(|c| c % SHARDS == shard) {
+                let (address, argument) = screens[(case / SHARDS) as usize % screens.len()];
+                let mut next = random_from(first_seed + case);
+                stage_menus(case);
+                // some parts take both mounts, or only one kind
+                let mounts: Vec<u8> = (0..121).map(|id| rd8(0x087B_2524 + id * 24 + 20)).collect();
+                for id in 1..121 {
+                    if next(3) == 0 {
+                        let record = 0x087B_2524 + id * 24 + 20;
+                        wr8(record, rd8(record) & !3 | [1, 2, 3, 3][next(4) as usize]);
+                    }
+                }
+                let first_part: Vec<u8> = (0..24).map(|i| rd8(0x087B_2524 + 24 + i)).collect();
+                stage_pause(&mut next);
+                wr32(0x0202_1690, 4);
+                shopping_keys(&mut next);
+                if address == 0x080B_571C {
+                    // start each case on one of the nine entries
+                    let mut keys = vec![0; 4];
+                    for _ in 0..case % 9 {
+                        keys.extend([0x80, 0, 0]);
+                    }
+                    keys.extend([1, 0, 0, 0, 1, 0, 0, 0]);
+                    keys.extend(MENU_KEY_SCRIPT.lock().unwrap().iter().copied());
+                    *MENU_KEY_SCRIPT.lock().unwrap() = keys;
+                }
+                let script_keys = |presses: &[(u16, u32)]| {
+                    let mut keys = vec![0; 6];
+                    for &(key, times) in presses {
+                        for _ in 0..times {
+                            keys.extend([key, 0, 0, 0, 0, 0]);
+                        }
+                    }
+                    *MENU_KEY_SCRIPT.lock().unwrap() = keys;
+                };
+                let pilots_from_pause = address == 0x080B_571C && case % 36 == 4;
+                if pilots_from_pause || (address == 0x080B_2108 && case % 24 == 1) {
+                    // the only team member has no pilot, so leaving removes it
+                    let second = 0x0202_18E8 + 2 * 0x70;
+                    if rd8(second) == 0 {
+                        wr8(second, 5);
+                    }
+                    wr8(second + 2, 0);
+                    for record in 1..53 {
+                        if rd8(0x0202_7379 + record * 64) == 2 {
+                            wr8(0x0202_7379 + record * 64, 0);
+                        }
+                    }
+                    wr8(0x0202_81F0, 2);
+                    for place in 1..6 {
+                        wr8(0x0202_81F0 + place, 0);
+                    }
+                    wr8(0x0203_2A85, 0);
+                    if pilots_from_pause {
+                        script_keys(&[(0x80, 4), (1, 1), (0, 3), (2, 1), (1, 3), (0, 3), (1, 2)]);
+                    } else {
+                        script_keys(&[(2, 1), (1, 3)]);
+                    }
+                }
+                let args: Vec<u32> = argument.into_iter().collect();
+                if address == 0x080A_F924 {
+                    unsafe extern "C" {
+                        #[link_name = "func_080B654C"]
+                        fn list_items();
+                    }
+                    for item in 1..10 {
+                        if next(2) == 0 {
+                            wr8(0x0202_17F4 + item, 1);
+                        }
+                    }
+                    wr8(0x0202_17F5, 3);
+                    on_game_stack(&|| unsafe { list_items() });
+                }
+                if address == 0x080A_F924 && case % 32 == 8 {
+                    unsafe extern "C" {
+                        #[link_name = "func_080B654C"]
+                        fn list_items_again();
+                    }
+                    if (case / 32) % 2 == 0 {
+                        // use up the last item in the list on the first Zoid
+                        for item in 1..10 {
+                            wr8(0x0202_17F4 + item, u8::from(item == 1 || item == 2));
+                        }
+                        for slot in 1..30 {
+                            let zoid = 0x0202_18E8 + slot * 0x70;
+                            wr16(zoid + 6, 1);
+                            wr16(zoid + 4, rd16(zoid + 4) & !8);
+                        }
+                        script_keys(&[(0x80, 1), (1, 2), (0, 3), (1, 1), (0, 2), (2, 1)]);
+                    } else {
+                        // open the warp map from far down the list and back out
+                        for item in 1..10 {
+                            wr8(0x0202_17F4 + item, 1);
+                        }
+                        wr16(0x0202_ECF4, 1);
+                        wr8(0x0202_ECF6, 1);
+                        wr8(0x0203_0664, 0);
+                        wr8(0x0202_ED15, 0);
+                        script_keys(&[(0x80, 7), (1, 1), (0, 2), (2, 1), (0, 2), (0x40, 1), (0, 2)]);
+                    }
+                    on_game_stack(&|| unsafe { list_items_again() });
+                }
+                if address == 0x080B_0D38 && case % 40 == 3 {
+                    // fit the part that is already there, with no room for another
+                    let first = 0x0202_18E8 + 0x70;
+                    // part 1, made to fit anything and weigh nothing
+                    let (model, part) = (rd8(first), 1u16);
+                    wr8(0x087B_2524 + 24 + 20, 0);
+                    wr8(0x087B_2524 + 24 + 21, 0);
+                    wr16(0x087B_2524 + 24 + 18, 0);
+                    for slot in 1..30 {
+                        let zoid = 0x0202_18E8 + slot * 0x70;
+                        if rd8(zoid) != 0 {
+                            wr8(zoid, model);
+                            wr8(zoid + 3, 0);
+                            wr16(zoid + 4, rd16(zoid + 4) & !0x1A);
+                            wr16(zoid + 80, 3);
+                            wr16(zoid + 82, part);
+                        }
+                    }
+                    for id in 1..201 {
+                        wr8(0x0202_8218 + id, if id == u32::from(part) { 99 } else { 0 });
+                    }
+                    script_keys(&[(1, 2), (0, 2), (0x80, 1), (1, 1), (0, 3), (1, 2)]);
+                }
+                if address == 0x080B_0D38 && case % 40 == 19 {
+                    // ask for a part made for other models
+                    for id in 1..201 {
+                        wr8(0x0202_8218 + id, u8::from(id == 95));
+                    }
+                    for slot in 1..30 {
+                        let zoid = 0x0202_18E8 + slot * 0x70;
+                        wr8(zoid + 3, 0);
+                        wr16(zoid + 4, rd16(zoid + 4) & !2);
+                    }
+                    script_keys(&[(1, 2), (0, 2), (0x80, 1), (1, 1), (0, 3)]);
+                }
+                if address == 0x080B_0D38 && case % 40 == 11 {
+                    // change to the second of the other forms
+                    for slot in 1..30 {
+                        let zoid = 0x0202_18E8 + slot * 0x70;
+                        if rd8(zoid) != 0 {
+                            wr8(zoid, 0x19);
+                            wr8(zoid + 3, 0x3F);
+                        }
+                    }
+                    script_keys(&[(1, 1), (0x80, 1), (1, 1), (0x80, 1), (1, 1), (0, 2)]);
+                }
+                let c = || unsafe {
+                    match address {
+                        0x080B_0980 => func_080B0980(),
+                        0x080A_F924 => {
+                            func_080AF924();
+                        }
+                        0x080B_0D38 => func_080B0D38(),
+                        0x080B_2108 => {
+                            func_080B2108();
+                        }
+                        0x080B_35D4 => func_080B35D4(args[0] as u8),
+                        _ => func_080B571C(),
+                    }
+                };
+                let rom = || {
+                    crate::thumb::Cpu::call(address, &args, &mut PauseHost);
+                };
+                failures.extend(compare_runs(pause_update, &c, &rom, &format!("case {case} at {address:#x}")));
+                for (i, &byte) in first_part.iter().enumerate() {
+                    wr8(0x087B_2524 + 24 + i as u32, byte);
+                }
+                for (id, &mount) in mounts.iter().enumerate() {
+                    wr8(0x087B_2524 + id as u32 * 24 + 20, mount);
+                }
+                assert!(failures.len() < 4, "{failures:#?}");
+            }
+            assert!(failures.is_empty(), "{failures:#?}");
+            println!("SHARD:done");
+        }
+
+        unsafe extern "C" {
+            fn func_080AF924() -> u8;
+            fn func_080B0980();
+            fn func_080B0D38();
+            fn func_080B2108() -> u8;
+            fn func_080B35D4(from_event: u8);
+            fn func_080B571C();
+        }
+
+        #[test]
+        fn zoid_data_and_item_screens_match_the_rom() {
+            pause_screens_match_the_rom(2000, 160, &[(0x080B_0980, None), (0x080A_F924, None)]);
+        }
+
+        #[test]
+        fn pilot_and_team_screens_match_the_rom() {
+            pause_screens_match_the_rom(3000, 240, &[(0x080B_2108, None), (0x080B_35D4, Some(0)), (0x080B_35D4, Some(1))]);
+        }
+
+        #[test]
+        fn equipment_screen_matches_the_rom() {
+            pause_screens_match_the_rom(4000, 160, &[(0x080B_0D38, None)]);
+        }
+
+        #[test]
+        fn pause_menu_matches_the_rom() {
+            pause_screens_match_the_rom(5000, 120, &[(0x080B_571C, None)]);
         }
 
         #[test]

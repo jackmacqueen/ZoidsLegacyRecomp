@@ -812,6 +812,12 @@ const DECOMP_M1_SOURCES: &[&str] = &[
     "ui/draw_equipment_stats.c",
     "ui/show_zoid_model_stats_and_equipment.c",
     "game/modes/run_item_shop.c",
+    "ui/run_player_pilot_assignment_menu.c",
+    "ui/run_player_team_formation_menu.c",
+    "ui/run_player_equipment_menu.c",
+    "game/modes/run_pause_menu.c",
+    "ui/run_zoid_data_menu.c",
+    "ui/run_recovery_item_menu.c",
     "zoids/detach_player_pilot_from_zoid.c",
     "ui/run_destroyed_zoid_repair_menu.c",
     "ui/run_zoid_development_menu.c",
@@ -1766,7 +1772,6 @@ fn main() {
         "native_overrides.c",
         "sram_and_menus.c",
         "battle_shims.c",
-        "pause_menu_shims.c",
     ];
     let mut shim_texts = Vec::new();
     for f in &shim_files {
@@ -1938,7 +1943,6 @@ fn main() {
         .file(shims_dir.join("native_overrides.c"))
         .file(shims_dir.join("sram_and_menus.c"))
         .file(shims_dir.join("battle_shims.c"))
-        .file(shims_dir.join("pause_menu_shims.c"))
         .file(&rom_table_path)
         .flag("-std=gnu11")
         .flag("-O2")
