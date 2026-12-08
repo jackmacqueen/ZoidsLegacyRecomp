@@ -11701,6 +11701,54 @@ mod tests {
         }
 
         #[test]
+        fn zoid_model_entry_matches_the_rom() {
+            let Some(_guard) = setup() else { return };
+            unsafe extern "C" {
+                #[link_name = "func_080B0354"]
+                fn show_entry(model: usize, sound: i32) -> u8;
+            }
+            let mut failures: Vec<String> = Vec::new();
+            let mut next = random_from(1300);
+            let mut results = [0; 2];
+            for case in 0..60u32 {
+                stage_menus(case);
+                let model = 1 + next(150);
+                let record = 0x087A_FCC4 + model * 56;
+                let selected = next(8);
+                wr8(0x0200_A880, selected as u8);
+                wr8(0x0203_237A + selected, model as u8);
+                random_keys(&mut next);
+                if case % 4 == 0 {
+                    // all the way down both pages
+                    let mut keys = vec![0, 0];
+                    for (key, times) in [(0x80, 18), (1, 1), (0x80, 10), (1, 1)] {
+                        for _ in 0..times {
+                            keys.extend([key, 0]);
+                        }
+                    }
+                    *MENU_KEY_SCRIPT.lock().unwrap() = keys;
+                }
+                let sound = next(2);
+                let result = std::cell::Cell::new([0u32; 2]);
+                let c = || {
+                    let r = unsafe { show_entry(record as usize, sound as i32) };
+                    result.set([u32::from(r), result.get()[1]]);
+                };
+                let rom = || {
+                    let r = crate::thumb::Cpu::call(0x080B_0354, &[record, sound], &mut MenuHost);
+                    result.set([result.get()[0], r & 0xFF]);
+                };
+                failures.extend(compare_runs(menu_update, &c, &rom, &format!("case {case}")));
+                let [ours, theirs] = result.get();
+                assert_eq!(ours, theirs, "case {case}");
+                results[ours as usize] += 1;
+                assert!(failures.len() < 4, "{failures:#?}");
+            }
+            assert!(failures.is_empty(), "{failures:#?}");
+            assert!(results[0] > 5 && results[1] > 5, "{results:?}");
+        }
+
+        #[test]
         fn presenting_battle_results_matches_the_rom() {
             let Some(_guard) = setup() else { return };
             let mut destroyed = 0;

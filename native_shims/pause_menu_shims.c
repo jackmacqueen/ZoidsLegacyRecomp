@@ -187,141 +187,7 @@ extern void DrawEquipmentStats(const void *part, s32 window_id, s32 layout_id) a
 extern void BuildUnlockedZoidModelSelection(u8 recipe_filter_mode) asm("func_080B65E4");
 extern void DrawZoidDevelopmentRequirements(u32 recipe_addr, s32 window_id) asm("func_080AC87C");
 
-u8 ShowZoidModelStatsAndEquipment(u32 base_record_addr, u8 play_confirmation_sound) asm("func_080B0354");
-u8 ShowZoidModelStatsAndEquipment(u32 base_record_addr, u8 play_confirmation_sound) {
-    extern u32 gZoidNameTable[];
-    const u32 *eq_names = (const u32 *)GBA_PTR(0x087EE170u);
-    const u8 *base = (const u8 *)GBA_PTR(base_record_addr);
-    const u8 *eq_cat = (const u8 *)GBA_PTR(0x087B2524u);
-    const u8 *zoid_sel = (const u8 *)GBA_PTR(0x0203237Au);
-    volatile u16 *pressed = (volatile u16 *)GBA_PTR(0x0300000Eu);
-    volatile u16 *rep_keys = (volatile u16 *)GBA_PTR(0x03006034u);
-
-    u32 state = 0u;
-    s32 done = 0;
-    u32 spr_cur = 0u, spr_icon = 0u, spr_a = 0u, spr_b = 0u;
-
-    while (done == 0) {
-        if (state == 0u) {
-            RunMenuScript(0x08000FB3u);
-            u8 sel = *(volatile u8 *)GBA_PTR(0x0200A880u);
-            PrintWindowTextAt(gZoidNameTable[zoid_sel[sel]], 0, 1, 0, 0);
-            PrintWindowNumberAt(*(const s16 *)(base + 4), 4, 0, 0xA, 0, 4, 0);
-            PrintWindowNumberAt(*(const s16 *)(base + 4), 4, 0, 0xA, 0, 9, 0);
-            PrintWindowNumberAt(*(const s16 *)(base + 8), 4, 0, 0xA, 0, 9, 1);
-            PrintWindowNumberAt(*(const s16 *)(base + 10), 4, 0, 0xA, 0, 4, 2);
-            PrintWindowNumberAt(*(const s16 *)(base + 12), 4, 0, 0xA, 0, 4, 4);
-            PrintWindowNumberAt(*(const s16 *)(base + 14), 4, 0, 0xA, 0, 4, 5);
-            PrintWindowNumberAt(*(const s16 *)(base + 12) + *(const s16 *)(base + 20), 4, 0, 0xA, 0, 4, 6);
-            PrintWindowNumberAt(*(const s16 *)(base + 16), 4, 0, 0xA, 0, 4, 8);
-            PrintWindowNumberAt(*(const s16 *)(base + 18), 4, 0, 0xA, 0, 4, 9);
-            PrintWindowNumberAt(*(const s16 *)(base + 6), 4, 0, 0xA, 0, 4, 10);
-            PrintWindowNumberAt(*(const s16 *)(base + 20), 4, 0, 0xA, 0, 4, 12);
-            PrintWindowNumberAt((s16)base[3], 4, 0, 0xA, 0, 4, 14);
-            PrintWindowNumberAt(0, 4, 0, 0xA, 0, 4, 15);
-
-            s32 eq_wt = 0;
-            for (u32 s = 0; s < 4u; s++) {
-                u16 eid = *(const u16 *)(base + 0x1Au + s * 4u);
-                eq_wt += *(const s16 *)(eq_cat + (u32)eid * 0x18u + 0x12u);
-            }
-            PrintWindowNumberAt(eq_wt, 4, 0, 0xA, 0, 4, 16);
-            PrintWindowNumberAt(*(const s16 *)(base + 0x16u), 4, 0, 0xA, 0, 9, 16);
-            if (base[2] <= 4u) {
-                static const u32 size_txt[5] = { 0x08106360u, 0x08106364u, 0x08106368u, 0x0810636Cu, 0x08106370u };
-                PrintWindowTextAt(size_txt[base[2]], 0, 0, 6, 17);
-            }
-
-            const u8 *row_y = (const u8 *)GBA_PTR(0x087A1DB8u);
-            spr_cur = CreateSprite(0x080ED830u, 0x080ED864u, 0, 0, row_y[0], 0x3EE, 0xF, 0x20, 0);
-            spr_a = CreateSprite(0x08105A20u, 0x08105A2Cu, 0, 0xD8, 0x98, 0x343, 0xF, 8, 0);
-            spr_b = CreateSprite(0x08105A70u, 0x08105A7Cu, 0, 0xA8, 0x98, 0x346, 0xF, 8, 0);
-            QueueZoidIconGraphics(zoid_sel[sel], 0, 0, 0, 0x02002880u);
-            spr_icon = CreateSprite(0x0821024Cu, 0x08210258u, 0, 0xB4, 0x58, 0, 0, 8, 0);
-            state = 0x10u;
-        } else if (state == 0x10u) {
-            ResetMenuKeyRepeat();
-            u8 idx = 0u, prev = 1u;
-            const u32 *desc_scripts = (const u32 *)GBA_PTR(0x087A1D80u);
-            const u8 *row_y = (const u8 *)GBA_PTR(0x087A1DB8u);
-            for (;;) {
-                if (idx != prev) {
-                    RunMenuScript(desc_scripts[idx]);
-                    RequestWindowRefresh();
-                    if (spr_cur) *(u16 *)GBA_PTR(spr_cur + 6u) = row_y[idx];
-                    prev = idx;
-                }
-                YieldTaskForUpdates(1);
-                if ((*rep_keys & 0x40u) && idx > 0u) { idx--; PlaySong(0x40); }
-                if ((*rep_keys & 0x80u) && idx <= 12u) { idx++; PlaySong(0x40); }
-                if (*pressed & 3u) break;
-            }
-            if (spr_cur) { DestroySprite(spr_cur); spr_cur = 0u; }
-            if (spr_a) { DestroySprite(spr_a); spr_a = 0u; }
-            if (spr_b) { DestroySprite(spr_b); spr_b = 0u; }
-            if (*pressed & 1u) {
-                PlaySong(0x3E);
-                state = 0x1000u;
-            } else {
-                RunMenuScript(0x080014D0u);
-                if (spr_icon) { DestroySprite(spr_icon); spr_icon = 0u; }
-                done = 1;
-                PlaySong(0x3F);
-            }
-        } else if (state == 0x1000u) {
-            RunMenuScript(0x08001420u);
-            for (u32 slot = 0; slot < 8u; slot++) {
-                u16 row = (u16)(slot * 2u + 1u + (slot > 3u ? 1u : 0u));
-                u16 eid = *(const u16 *)(base + 0x1Au + slot * 4u);
-                PrintWindowTextAt(eq_names[eid], 0, 0, 3, row);
-                if (eid != 0u) {
-                    const u8 *rec = eq_cat + (u32)eid * 0x18u;
-                    if ((*(const u16 *)(rec + 2) & 1u) == 0u) {
-                        u32 flags = *(const u32 *)(rec + 4);
-                        PrintWindowTextAt((flags & 16u) ? 0x08106378u : 0x08106374u, 0, 0, 1, row);
-                    }
-                }
-            }
-            const u8 *row_y = (const u8 *)GBA_PTR(0x087A1DC6u);
-            spr_cur = CreateSprite(0x080ED8F8u, 0x080ED92Cu, 0, 0, row_y[0], 0x3F4, 0xF, 0x20, 0);
-            spr_a = CreateSprite(0x08105AC0u, 0x08105ACCu, 0, 0xD0, 0x98, 0x34C, 0xF, 8, 0);
-            state = 0x1010u;
-        } else if (state == 0x1010u) {
-            ResetMenuKeyRepeat();
-            u8 idx = 0u, prev = 1u;
-            const u8 *row_y = (const u8 *)GBA_PTR(0x087A1DC6u);
-            for (;;) {
-                if (idx != prev) {
-                    u16 eid = *(const u16 *)(base + 0x1Au + (u32)idx * 4u);
-                    if (eid != 0u) {
-                        DrawEquipmentStats((const void *)(uintptr_t)(0x087B2524u + (u32)eid * 0x18u), 2, 0);
-                    } else {
-                        RunMenuScript(0x080014CBu);
-                    }
-                    RequestWindowRefresh();
-                    if (spr_cur) *(u16 *)GBA_PTR(spr_cur + 6u) = row_y[idx];
-                    prev = idx;
-                }
-                YieldTaskForUpdates(1);
-                if ((*rep_keys & 0x40u) && idx > 0u) { idx--; PlaySong(0x40); }
-                if ((*rep_keys & 0x80u) && idx <= 6u) { idx++; PlaySong(0x40); }
-                if (*pressed & 3u) break;
-            }
-            if (spr_cur) { DestroySprite(spr_cur); spr_cur = 0u; }
-            if (spr_icon) { DestroySprite(spr_icon); spr_icon = 0u; }
-            if (spr_a) { DestroySprite(spr_a); spr_a = 0u; }
-            RunMenuScript(0x080014D0u);
-            if (*pressed & 1u) {
-                done = 2;
-                PlaySong(play_confirmation_sound ? 0x3E : 0x3F);
-            } else {
-                done = 1;
-                PlaySong(0x3F);
-            }
-        }
-    }
-    return (u8)(done - 1);
-}
+extern u8 ShowZoidModelStatsAndEquipment(const void *model, s32 play_confirmation_sound) asm("func_080B0354");
 
 void RunZoidDataMenu(void) asm("func_080B0980");
 void RunZoidDataMenu(void) {
@@ -369,7 +235,7 @@ void RunZoidDataMenu(void) {
                 if (spr_hdr) *(u32 *)GBA_PTR(spr_hdr) |= 0x20000u;
                 if (spr_btn) *(u32 *)GBA_PTR(spr_btn) |= 0x20000u;
                 u8 picked = zoid_ids[*(volatile u8 *)GBA_PTR(0x0200A880u)];
-                ShowZoidModelStatsAndEquipment(0x087AFCC4u + (u32)picked * 0x38u, 0);
+                ShowZoidModelStatsAndEquipment((const void *)(uintptr_t)(0x087AFCC4u + (u32)picked * 0x38u), 0);
                 if (spr_hdr) *(u32 *)GBA_PTR(spr_hdr) &= ~0x20000u;
                 if (spr_btn) *(u32 *)GBA_PTR(spr_btn) &= ~0x20000u;
             } else if (act == 2u) {
