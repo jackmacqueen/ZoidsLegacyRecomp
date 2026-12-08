@@ -12,4 +12,13 @@ log = "0.4"
 env_logger = "0.11"
 
 [build-dependencies]
-cc = "1.2"
+cc = { version = "1.2", features = ["parallel"] }
+
+# The ROM comparison tests interpret Thumb code in Rust: unoptimised they take three
+# times as long. The game's C is kept at -O0 in debug builds (see build.rs).
+[profile.test]
+opt-level = 1
+
+# build.rs rewrites and scans a thousand C files, so optimise it too.
+[profile.dev.build-override]
+opt-level = 2

@@ -9472,8 +9472,58 @@ mod tests {
             group
         }
 
+        /// Splits a long comparison over child processes, each with its own GBA memory,
+        /// by running the calling test again with a shard number. Returns the shard to
+        /// work on in a child, or the children's `SHARD:` lines in the parent.
+        fn shard_across_processes(shards: u32) -> Result<u32, Vec<String>> {
+            if let Ok(shard) = std::env::var("ZOIDS_TEST_SHARD") {
+                return Ok(shard.parse().unwrap());
+            }
+            let name = std::thread::current().name().expect("a test thread").to_string();
+            let children: Vec<_> = (0..shards)
+                .map(|shard| {
+                    std::process::Command::new(std::env::current_exe().unwrap())
+                        .args([name.as_str(), "--exact", "--nocapture"])
+                        .env("ZOIDS_TEST_SHARD", shard.to_string())
+                        .stdout(std::process::Stdio::piped())
+                        .stderr(std::process::Stdio::piped())
+                        .spawn()
+                        .expect("start a test shard")
+                })
+                .collect();
+            let mut lines = Vec::new();
+            for (shard, child) in children.into_iter().enumerate() {
+                let output = child.wait_with_output().unwrap();
+                let text = String::from_utf8_lossy(&output.stdout);
+                assert!(output.status.success(), "shard {shard} failed:\n{text}{}", String::from_utf8_lossy(&output.stderr));
+                let line = text.lines().find_map(|l| l.split_once("SHARD:")).expect("a result from the shard").1;
+                lines.push(line.to_string());
+            }
+            Err(lines)
+        }
+
         #[test]
         fn ported_effect_callbacks_behave_like_the_rom() {
+            const SHARDS: u32 = 8;
+            // only to skip when there is no ROM; the children do the work
+            if setup().is_none() {
+                return;
+            }
+            let shard = match shard_across_processes(SHARDS) {
+                Ok(shard) => shard,
+                Err(results) => {
+                    let mut compared = std::collections::BTreeSet::new();
+                    let mut frames = 0;
+                    for result in results {
+                        let mut numbers = result.split(',').filter_map(|n| n.parse::<u32>().ok());
+                        frames += numbers.next().expect("a frame count");
+                        compared.extend(numbers);
+                    }
+                    assert_eq!(compared.len(), 226, "functions compared");
+                    assert!(frames > 2000, "only {frames} frames compared");
+                    return;
+                }
+            };
             let Some(_guard) = setup() else { return };
             const TABLE: u32 = 0x087A_2D1C;
             let callback = |address: u32| -> Option<unsafe extern "C" fn(u64)> {
@@ -9483,7 +9533,7 @@ mod tests {
             let mut compared = std::collections::BTreeSet::new();
             let mut failures = Vec::new();
             let mut frames = 0;
-            for kind in 0..137u32 {
+            for kind in (shard..137u32).step_by(SHARDS as usize) {
                 let init = rd32(TABLE + kind * 8);
                 let update = rd32(TABLE + kind * 8 + 4);
                 let (c_init, c_update) = (callback(init), callback(update));
@@ -9580,8 +9630,8 @@ mod tests {
             }
             restore_memory(&vec![0u8; capture_memory().len()]);
             assert!(failures.is_empty(), "{} differ:\n{}", failures.len(), failures.join("\n"));
-            assert_eq!(compared.len(), 226, "functions compared");
-            assert!(frames > 2000, "only {frames} frames compared");
+            let compared: Vec<String> = compared.iter().map(u32::to_string).collect();
+            println!("SHARD:{frames},{}", compared.join(","));
         }
 
         #[test]

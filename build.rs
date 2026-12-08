@@ -1650,6 +1650,16 @@ fn detect_defined_symbol(src: &str, func_name: &str) -> Option<String> {
     }
 }
 
+/// Tests optimise the Rust (mostly for the ROM interpreter), but the game's C stays
+/// unoptimised in debug builds so that it behaves as it always has.
+fn new_c_build() -> cc::Build {
+    let mut build = cc::Build::new();
+    if env::var("PROFILE").as_deref() == Ok("debug") {
+        build.opt_level(0);
+    }
+    build
+}
+
 fn main() {
     let out_dir = PathBuf::from(env::var("OUT_DIR").unwrap());
     let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
@@ -1856,7 +1866,7 @@ fn main() {
 
     // 6. Compile native shims + preprocessed decomp C files into a single archive
     //    so all mutual references resolve cleanly in one static library.
-    let mut shims_build = cc::Build::new();
+    let mut shims_build = new_c_build();
     shims_build
         .include(&shims_dir)
         .file(shims_dir.join("native_bridge.c"))
@@ -1876,7 +1886,7 @@ fn main() {
         .flag("-Wextra");
     let shim_objs = shims_build.compile_intermediates();
 
-    let mut decomp_build = cc::Build::new();
+    let mut decomp_build = new_c_build();
     decomp_build
         .include(&tools_out)
         .include(&src_out)
@@ -1891,7 +1901,7 @@ fn main() {
     }
     let decomp_objs = decomp_build.compile_intermediates();
 
-    let mut combined = cc::Build::new();
+    let mut combined = new_c_build();
     for obj in shim_objs.iter().chain(decomp_objs.iter()) {
         combined.object(obj);
     }
