@@ -9673,6 +9673,64 @@ mod tests {
             assert_eq!(rd8(0x0202_17F4 + 10 + 7), 99, "cores are capped");
         }
 
+        /// The overworld shows clouds on BG3, and swaps it to the message window at
+        /// scanline 96. Doing the swap anywhere else flashes the window over the sky.
+        #[test]
+        fn overworld_message_window_split_matches_the_rom() {
+            let Some(_guard) = setup() else { return };
+            unsafe extern "C" {
+                #[link_name = "func_0809EB68"]
+                fn update_bg3_event(synchronize: u32);
+                #[link_name = "func_0809EA8C"]
+                fn hide_bg3_at_hblank();
+            }
+            let check = |what: String, c: &dyn Fn(), address: u32, args: &[u32]| {
+                let start = capture_memory();
+                let mut images = [start.clone(), start];
+                let difference = lockstep(&mut images, 0, c, &|| { run_rom(address, args); });
+                assert_eq!(difference, None, "{what}");
+            };
+            for (state, hide, message, forced) in (0..4u8).flat_map(|s| {
+                [(0u8, 0u8, 0u8), (0, 1, 0), (1, 0, 0), (1, 1, 0), (1, 2, 0), (0, 0, 1), (1, 0, 1)]
+                    .map(|(h, m, f)| (s, h, m, f))
+            }) {
+                for synchronize in 0..2u32 {
+                    wr8(0x0203_24B8, state);
+                    wr8(0x0203_24B9, hide);
+                    wr8(0x0203_0666, message);
+                    wr8(0x0203_24BA, forced);
+                    wr8(0x0300_0074, 0x10);
+                    wr32(0x0300_006C, 0x0001_2300); // cloud scroll
+                    wr32(0x0300_0070, 0x0000_4500);
+                    wr16(0x0300_004E, 0x1D4A); // blend settings
+                    wr16(0x0400_000E, 0x1234);
+                    wr16(0x0400_001C, 7);
+                    wr16(0x0400_001E, 9);
+                    wr16(0x0400_0050, 0x0808);
+                    check(format!("update {state} {hide} {message} {forced} {synchronize}"),
+                          &|| unsafe { update_bg3_event(synchronize) }, 0x0809_EB68, &[synchronize]);
+                    wr16(0x0400_0004, 2); // in HBlank
+                    check(format!("hblank {hide}"), &|| unsafe { hide_bg3_at_hblank() }, 0x0809_EA8C, &[]);
+                }
+            }
+
+            // showing text leaves the layer alone: the split above does the swap
+            unsafe extern "C" {
+                #[link_name = "func_080A147C"]
+                fn event_show_text(slot: u32, cursor: usize) -> i32;
+            }
+            wr32(0x0202_1690, 3); // overworld, with clouds following the field
+            wr8(0x0203_24B0, 4);
+            wr8(0x0203_0666, 0);
+            wr32(0x0203_1744, 0);
+            wr32(0x0203_F000, 0x0810_811C); // the script cursor, at some ROM text
+            wr32(0x0203_14C4, 0x0203_F100); // and the event script being run
+            for offset in 0..0x40 { wr8(0x0203_F100 + offset, 0) }
+            wr16(0x0400_000E, 0x1F0E);
+            unsafe { event_show_text(0, 0x0203_F000) };
+            assert_eq!(rd16(0x0400_000E), 0x1F0E, "showing text changed BG3");
+        }
+
         #[test]
         fn random_battle_action_matches_the_rom() {
             let Some(_guard) = setup() else { return };
