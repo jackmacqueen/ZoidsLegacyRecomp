@@ -10602,6 +10602,119 @@ mod tests {
             compare_waiting(update, &run, rom_address, &[0, SCRIPT_CURSOR_SCRATCH], what)
         }
 
+        /// What the player does at Pulse's yes-or-no question.
+        static PULSE_ANSWER: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+        /// An update for Pulse's windows: confirm every eleventh time, after moving to
+        /// "no" or pressing B instead if that is the answer wanted.
+        extern "C" fn pulse_event_update() {
+            command_update();
+            let n = UPDATE_TRACE.lock().unwrap().len();
+            let answer = PULSE_ANSWER.load(std::sync::atomic::Ordering::Relaxed);
+            if answer == 1 && n % 11 == 1 {
+                wr16(0x0300_000E, 0x80);
+            }
+            if answer == 2 && n % 11 == 3 {
+                wr16(0x0300_000E, 2);
+            }
+            // the shop, once it has been asked for, is left again
+            if n >= 30 && rd32(0x0202_1690) == 7 {
+                wr8(0x0203_0664, 1);
+            }
+        }
+
+        mod pulse_commands {
+            unsafe extern "C" {
+                #[link_name = "func_080A23D8"]
+                pub fn armor_shop(slot: u8, cursor: *mut *const u8) -> i32;
+                #[link_name = "func_080A4A2C"]
+                pub fn offer_growth(slot: u8, cursor: *mut *const u8) -> i32;
+                #[link_name = "func_080A4D8C"]
+                pub fn level_up(slot: u8, cursor: *mut *const u8) -> i32;
+                #[link_name = "func_080A5264"]
+                pub fn grant_effect(slot: u8, cursor: *mut *const u8) -> i32;
+            }
+        }
+
+        /// A story scene with Pulse: its record, the windows already open or not, and
+        /// sometimes a portrait left over and an organoid standing on the field.
+        fn stage_pulse_event(seed: u32, next: &mut impl FnMut(u32) -> u32) {
+            const PULSE: u32 = 0x0202_80EC;
+            stage_battle_rewards(seed);
+            // pilot 1 is the organoid whose portrait changes colour
+            wr8(PULSE, if next(8) == 0 { 0 } else { [1, 1, 76][next(3) as usize] });
+            wr8(PULSE + 1, next(4) as u8);
+            for emotion in 0..4 {
+                let high = next(3) == 0;
+                wr8(PULSE + 2 + emotion, if high { 60 + next(40) } else { next(30) } as u8);
+            }
+            wr8(PULSE + 40, match next(8) { 0 => 99, 1 => 98, 2 => 100, _ => next(60) as u8 });
+            for stat in 0..5 {
+                wr16(PULSE + 42 + stat * 2, next(900) as u16);
+            }
+            wr32(0x0202_1690, if next(4) == 0 { 10 } else { 3 });
+            wr8(0x0203_1748, u8::from(next(2) == 0));
+            wr8(0x0203_0666, next(3) as u8);
+            wr8(0x0203_0667, 1 + next(20) as u8);
+            wr8(0x0203_24B0, if next(2) == 0 { 4 } else { 1 });
+            wr8(0x0203_14A4, 0);
+            wr32(0x0203_1744, 0);
+            if next(3) == 0 {
+                let sprite = unsafe { reward_ui::create_sprite(0x0835_9850, 0x0835_985C, 0, 40, 40, 0x3C2, 14, 8, 0) };
+                wr32(0x0203_1744, sprite);
+            }
+            for actor in 0..14 {
+                wr8(0x0203_25A0 + actor * 72 + 4, 0);
+                wr8(0x0203_25A0 + actor * 72 + 5, next(16) as u8);
+            }
+            if next(3) != 0 {
+                wr8(0x0203_25A0 + next(14) * 72 + 4, 75);
+            }
+            wr32(0x0300_5DE8, 0);
+            wr16(0x0300_000E, 0);
+        }
+
+        #[test]
+        fn pulse_event_commands_match_the_rom() {
+            const SHARDS: u32 = 8;
+            if setup().is_none() {
+                return;
+            }
+            let shard = match shard_across_processes(SHARDS) {
+                Ok(shard) => shard,
+                Err(_) => return,
+            };
+            let Some(_guard) = setup() else { return };
+            let mut failures: Vec<String> = Vec::new();
+            for case in (0..240u32).filter(|c| c % SHARDS == shard) {
+                let mut next = random_from(4100 + case);
+                let kind = case / SHARDS % 4;
+                stage_pulse_event(case, &mut next);
+                PULSE_ANSWER.store(next(3), std::sync::atomic::Ordering::Relaxed);
+                let (address, command, bytes): (u32, EventCommand, Vec<u8>) = match kind {
+                    0 => (0x080A_23D8, pulse_commands::armor_shop, vec![0x48, next(20) as u8]),
+                    1 => {
+                        let mut bytes = vec![0x7E];
+                        let nothing = next(8) == 0;
+                        bytes.extend((0..4).map(|_| match next(4) { _ if nothing => 0, 0 => 0, 1 => 200, _ => next(50) as u8 }));
+                        // where the script goes on for "yes" and for "no"
+                        bytes.extend([0x7F, 0x80]);
+                        (0x080A_4A2C, pulse_commands::offer_growth, bytes)
+                    }
+                    2 => (0x080A_4D8C, pulse_commands::level_up, vec![0x81]),
+                    _ => (0x080A_5264, pulse_commands::grant_effect, vec![0x82, next(40) as u8, next(256) as u8, next(2) as u8 * 255]),
+                };
+                // with nothing in any emotion the original reads an unset value
+                if kind == 1 && bytes[1..5].iter().zip(0..).all(|(&amount, i)| amount == 0 && rd8(0x0202_80EE + i) == 0) {
+                    continue;
+                }
+                failures.extend(compare_command_with(pulse_event_update, address, command, &bytes, &format!("case {case} kind {kind} {bytes:?}")));
+                assert!(failures.len() < 6, "{failures:#?}");
+            }
+            assert!(failures.is_empty(), "{failures:#?}");
+            println!("SHARD:done");
+        }
+
         #[test]
         fn battle_scene_script_commands_match_the_rom() {
             use battle_scene_commands::*;
