@@ -9264,7 +9264,7 @@ mod tests {
             wr32(SHIELD_SPRITE, 0);
             let group = unsafe { create_sprite_group(if side == 0 { 0 } else { 2 }, 0, 0) };
             assert_ne!(group, 0);
-            wr32(group + 4, 60 + variation * 37);
+            wr32(group + 4, 64 + variation * 37); // the first lands on a 32 pixel column
             wr32(group + 8, 70 + variation * 11);
             group
         }
@@ -9311,11 +9311,15 @@ mod tests {
                         let difference = lockstep(&mut images, kind * 1000 + frame, &|| unsafe {
                             update_sprite_groups();
                             f(group as u64);
+                            update_scanline_window();
                             update_sprites_and_build_oam();
                         }, &|| {
                             run_rom(0x0809_5154, &[]);
                             run_rom(update, &[group]);
-                            unsafe { update_sprites_and_build_oam() };
+                            unsafe {
+                                update_scanline_window();
+                                update_sprites_and_build_oam();
+                            }
                         });
                         if let Some(d) = difference {
                             failures.push(format!("kind {kind} update {update:#x} side {side} frame {frame}: {d}"));
@@ -9361,7 +9365,7 @@ mod tests {
             }
             restore_memory(&vec![0u8; capture_memory().len()]);
             assert!(failures.is_empty(), "{} differ:\n{}", failures.len(), failures.join("\n"));
-            assert_eq!(compared.len(), 161, "functions compared");
+            assert_eq!(compared.len(), 178, "functions compared");
             assert!(frames > 2000, "only {frames} frames compared");
         }
 
