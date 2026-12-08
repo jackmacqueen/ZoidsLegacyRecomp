@@ -29,6 +29,10 @@ const STEP_LIMIT: u32 = 20_000_000;
 pub trait Host {
     /// Handles a call to `address`, returning the new r0, or None to interpret it.
     fn call(&mut self, address: u32, args: [u32; 4]) -> Option<u32>;
+    /// `call` for hooks that also take arguments from the stack at `sp`.
+    fn call_with_stack(&mut self, address: u32, args: [u32; 4], _sp: u32) -> Option<u32> {
+        self.call(address, args)
+    }
     /// Calls a function pointer that is not ROM code (the RNG in IWRAM).
     fn call_pointer(&mut self, target: u32, args: [u32; 4]) -> u32;
 }
@@ -225,7 +229,7 @@ impl Cpu {
             }
             target = pointer & !1;
         }
-        if let Some(result) = host.call(target, [self.r[0], self.r[1], self.r[2], self.r[3]]) {
+        if let Some(result) = host.call_with_stack(target, [self.r[0], self.r[1], self.r[2], self.r[3]], self.r[13]) {
             self.r[0] = result;
             self.r[15] = self.r[14] & !1;
             return;

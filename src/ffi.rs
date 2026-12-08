@@ -10048,6 +10048,275 @@ mod tests {
             assert_eq!((first, traces[0].len()), (None, traces[1].len()), "{what}");
         }
 
+        /// The window, text and sprite calls the rewards make. Both sides use the
+        /// host's, so a difference in memory is a difference in what was asked for.
+        #[allow(clashing_extern_declarations)]
+        mod reward_ui {
+            unsafe extern "C" {
+                #[link_name = "func_08098BB4"]
+                pub fn run_menu_script(script: usize);
+                #[link_name = "func_080986B4"]
+                pub fn clear_window(window: i32);
+                #[link_name = "func_08098248"]
+                pub fn print_window_text(text: u32, color: i32, window: i32);
+                #[link_name = "func_080981F0"]
+                pub fn print_window_text_at(text: usize, color: u8, window: u8, column: u16, row: u16);
+                #[link_name = "func_0809844C"]
+                pub fn print_window_number_at(value: i32, width: u8, color: u8, flags: u8, window: u8, column: u16, row: u16);
+                #[link_name = "func_080984C4"]
+                pub fn print_window_number(value: i32, width: u8, color: u8, flags: u8, window: i32);
+                #[link_name = "func_080972C8"]
+                pub fn request_window_refresh();
+                #[link_name = "func_0809A9C8"]
+                pub fn queue_pilot_portrait(pilot: i32, expression: i32, palette: i32, tile: i32, bank: i32, buffer: usize);
+                #[link_name = "func_08094484"]
+                pub fn create_sprite(a: u32, b: u32, c: u32, d: i32, e: i32, f: u32, g: u32, h: i32, i: i32) -> u32;
+                #[link_name = "func_08094554"]
+                pub fn destroy_sprite(sprite: usize);
+                #[link_name = "func_0809534C"]
+                pub fn disable_display_windows();
+                #[link_name = "func_0809538C"]
+                pub fn configure_display_windows(a: i32, b: i32, c: i32, d: i32, e: i32, f: i32, g: i32, h: i32);
+                #[link_name = "func_08096F3C"]
+                pub fn reset_menu_key_repeat();
+                #[link_name = "func_080EB888"]
+                pub fn stop_all_music_players();
+                #[link_name = "func_08096FBC"]
+                pub fn initialize_window_graphics(a: i32, b: i32, c: i32, d: i32, e: i32, f: i32, g: i32, h: i32, i: i32, j: i32);
+                pub fn OpenWindow(window: i32, x: i32, y: i32, width: i32, height: i32, palette: i32);
+                #[link_name = "func_080C7190"]
+                pub fn process_rewards(outcome: u8);
+                pub fn native_test_set_yield_hook(hook: Option<extern "C" fn()>);
+            }
+        }
+
+        struct RewardHost;
+        impl crate::thumb::Host for RewardHost {
+            fn call(&mut self, address: u32, args: [u32; 4]) -> Option<u32> {
+                if address == 0x080E_D17C {
+                    reward_update();
+                    return Some(0);
+                }
+                RomHost.call(address, args)
+            }
+            fn call_with_stack(&mut self, address: u32, args: [u32; 4], sp: u32) -> Option<u32> {
+                use reward_ui::*;
+                let [a, b, c, d] = args;
+                let s = |i: u32| rd32(sp + i * 4);
+                unsafe {
+                    match address {
+                        0x0809_8BB4 => run_menu_script(a as usize),
+                        0x0809_86B4 => clear_window(a as i32),
+                        0x0809_8248 => print_window_text(a, b as i32, c as i32),
+                        0x0809_81F0 => print_window_text_at(a as usize, b as u8, c as u8, d as u16, s(0) as u16),
+                        0x0809_844C => print_window_number_at(a as i32, b as u8, c as u8, d as u8, s(0) as u8, s(1) as u16, s(2) as u16),
+                        0x0809_84C4 => print_window_number(a as i32, b as u8, c as u8, d as u8, s(0) as i32),
+                        0x0809_72C8 => request_window_refresh(),
+                        0x0809_A9C8 => queue_pilot_portrait(a as i32, b as i32, c as i32, d as i32, s(0) as i32, s(1) as usize),
+                        0x0809_4484 => return Some(create_sprite(a, b, c, d as i32, s(0) as i32, s(1), s(2), s(3) as i32, s(4) as i32)),
+                        0x0809_4554 => destroy_sprite(a as usize),
+                        0x0809_534C => disable_display_windows(),
+                        0x0809_538C => configure_display_windows(a as i32, b as i32, c as i32, d as i32, s(0) as i32, s(1) as i32, s(2) as i32, s(3) as i32),
+                        0x0809_6F3C => reset_menu_key_repeat(),
+                        0x080E_B888 => stop_all_music_players(),
+                        _ => return self.call(address, args),
+                    }
+                }
+                Some(0)
+            }
+            fn call_pointer(&mut self, target: u32, args: [u32; 4]) -> u32 {
+                RomHost.call_pointer(target, args)
+            }
+        }
+
+        /// Records the memory at a wait, then presses keys: confirm every eleventh time,
+        /// and directions that mostly hand out growth points.
+        extern "C" fn reward_update() {
+            trace_update();
+            let n = UPDATE_TRACE.lock().unwrap().len();
+            assert!(n < 4000, "the rewards never finish");
+            const REPEATS: [u16; 14] = [0x10, 0x10, 0x80, 0x10, 0x20, 0x10, 0x40, 0x10, 0x80, 0x80, 0x80, 0x80, 0x80, 0x10];
+            wr16(0x0300_000E, if n % 11 == 3 { 1 } else { 0 });
+            wr16(0x0300_6034, REPEATS[n % REPEATS.len()]);
+        }
+
+        /// A finished battle and the save behind it. `seed` varies who fought, who
+        /// fell, what the reward is and who levels up.
+        fn stage_battle_rewards(seed: u32) {
+            const PLAYER: u32 = 0x0202_18E4;
+            for address in (0x0202_17B4..0x0202_8300).step_by(4) {
+                wr32(address, 0);
+            }
+            for offset in 0..0xA200 {
+                wr8(BATTLE_STATE + offset, 0);
+            }
+            unsafe { clear_sprite_pools() };
+            // on a game stack, or the BIOS fills that empty the text tile pool are skipped
+            on_game_stack(&|| unsafe {
+                reward_ui::initialize_window_graphics(0, 2, 1, 0x1FF, 0x200, 31, 15, 0, 0x3F0, 15);
+                // the battle's message window
+                reward_ui::OpenWindow(0, 0, 14, 30, 6, 0);
+            });
+            // plain Zoids, two forms of the Liger Zero, and one without a core
+            const MODELS: [u8; 8] = [0x71, 25, 5, 64, 11, 17, 2, 29];
+            for i in 1..=8u32 {
+                let zoid = PLAYER + 4 + i * 0x70;
+                wr8(zoid, MODELS[(i - 1) as usize]);
+                wr8(zoid + 2, i as u8);
+                wr16(zoid + 6, 40);
+                wr16(zoid + 16, if i == 3 { 200 } else { i as u16 * 3 });
+            }
+            for i in 1..=10u32 {
+                let pilot = PLAYER + 0x5A94 + i * 64;
+                // pilot 1 is the protagonist and slot 9 a temporary ally
+                wr8(pilot, if i == 9 { 96 } else if i == 1 { 1 } else { i as u8 + 1 });
+                wr8(pilot + 1, if i <= 8 { i as u8 } else { 0 });
+                wr16(pilot + 2, if i <= 6 { 4 } else { 0 });
+                let level = [1u8, 2, 5, 1, 3, 1, 11, 2, 1, 4][(i - 1) as usize];
+                wr8(pilot + 48, level);
+                wr8(pilot + 49, if i == 1 && seed % 3 != 2 { 76 } else { 0 });
+                wr8(pilot + 50, ((i + seed) % 7) as u8);
+                for stat in 0..5u32 {
+                    wr16(pilot + 38 + stat * 2, (1 + (i + stat) % 3) as u16);
+                    wr16(pilot + 52 + stat * 2, (i * 3 + stat) as u16);
+                }
+                // some are close to levelling up, one is at the cap
+                let experience = [100u32, 140, 2900, 0, 1000, 99_999_990, 10, 480, 0, 1900][((i + seed) % 10) as usize];
+                wr32(pilot + 4, experience);
+                if experience > 99_000_000 {
+                    wr8(pilot + 48, 99);
+                }
+            }
+            let pulse = PLAYER + 0x6808;
+            wr8(pulse, 76);
+            wr8(pulse + 1, (seed % 4) as u8);
+            for emotion in 0..4u32 {
+                wr8(pulse + 2 + emotion, (4 + emotion * 3 + seed % 5) as u8);
+                wr8(pulse + 6 + emotion, (seed % 3) as u8);
+            }
+            wr8(pulse + 10, 7);
+            wr8(pulse + 40, match seed % 11 { 10 => 99, 6 => 98, _ => 3 });
+            for stat in 0..5u32 {
+                wr16(pulse + 42 + stat * 2, (stat * 2) as u16);
+            }
+            for team in 1..=6u32 {
+                let stored = if team == 6 && seed % 4 == 0 { 0 } else { team };
+                wr8(PLAYER + 0x690C + team, stored as u8);
+                wr8(0x0203_EE68 + team, stored as u8);
+            }
+            // two slots changed during the battle, one of them to no earlier Zoid
+            if seed % 2 == 1 {
+                wr8(PLAYER + 0x690C + 2, 7);
+                wr8(PLAYER + 0x690C + 3, 8);
+                wr8(0x0203_EE68 + 3, 0);
+            }
+            for slot in 0..6u32 {
+                let unit = unit_addr(0, slot);
+                let party = slot + 1;
+                wr8(BATTLE_STATE + 0x2700 + slot, party as u8);
+                // the unit a combination went into, sometimes one that is not there
+                wr8(BATTLE_STATE + 0x2706 + party, if seed % 9 == 4 { 7 } else { ((party + seed) % 6 + 1) as u8 });
+                // the same Zoid, another form of it, or something else entirely
+                let mut model = MODELS[slot as usize];
+                if (seed + slot) % 5 == 1 {
+                    model = if model == 25 { 27 } else if model == 64 { 66 } else { 40 };
+                }
+                wr8(unit, model);
+                wr16(unit + 4, if (seed + slot) % 4 == 3 { 8 } else { 0 });
+                wr16(unit + 6, (30 + slot * 40) as u16);
+                wr16(unit + 0x3A, if slot == 4 { 0 } else { 150 });
+            }
+            let beyond = unit_addr(0, 6);
+            wr16(beyond + 6, 77);
+            wr16(beyond + 0x3A, 90);
+            wr8(BATTLE_STATE + 0x27BE, [0u8, 9, 10, 11, 12, 13, 14, 15][(seed % 8) as usize]);
+            wr8(BATTLE_STATE + 0x27C0, 3);
+            for (i, model) in [11u8, 12, 17, 29, 18, 21].into_iter().enumerate() {
+                wr8(BATTLE_STATE + 0x27C1 + i as u32, if seed % 16 == 12 { 11 } else { model });
+            }
+            wr32(BATTLE_STATE + 0xA070, 60 + seed * 17);
+            wr32(BATTLE_STATE + 0xA074, 1234 + seed);
+            wr8(0x0203_055F, (seed % 7) as u8);
+            wr8(0x0203_0560, (seed % 13) as u8);
+            // equipment salvage from an encounter that also has a special enemy
+            if seed % 16 == 13 {
+                wr8(0x0203_055F, 11);
+                wr8(0x0203_0560, 4);
+            }
+            wr32(0x0202_EE44, if seed % 2 == 0 { 4 } else { 0 });
+            // salvage that is already owned or full
+            if seed % 3 == 0 {
+                for offset in 0..200u32 {
+                    wr8(PLAYER + 0x6934 + offset, 99);
+                }
+                for core in 0..90u32 {
+                    wr8(0x0202_17F4 + 10 + core, 99);
+                }
+            }
+        }
+
+        /// Runs the rewards from the current memory in C and in the ROM, comparing
+        /// memory and sounds at every wait.
+        fn compare_rewards(outcome: u8, seed: u32) -> (usize, Option<String>) {
+            let rolls: Vec<i32> = (0..1024u32)
+                .map(|i| match (seed, i) {
+                    // just outside the one in ten and one in six salvage odds
+                    (16, 0) => 3400,
+                    (16, 1) => 5600,
+                    // fails both, then takes the last item of the salvage list
+                    (29, _) => 0x7000,
+                    (s, 0..=2) if s % 8 == 0 && s != 16 => 0,
+                    _ => ((seed.wrapping_mul(2654435761).wrapping_add(i.wrapping_mul(4_050_377)) >> 7) & 0x7FFF) as i32,
+                })
+                .collect();
+            let start = capture_memory();
+            let mut traces = Vec::new();
+            let mut ends = Vec::new();
+            for rom in [false, true] {
+                restore_memory(&start);
+                script(&rolls);
+                unsafe { native_test_reset_song_log() };
+                UPDATE_TRACE.lock().unwrap().clear();
+                unsafe { reward_ui::native_test_set_yield_hook(Some(reward_update)) };
+                on_game_stack(&|| {
+                    if rom {
+                        crate::thumb::Cpu::call(0x080C_7190, &[outcome as u32], &mut RewardHost);
+                    } else {
+                        unsafe { reward_ui::process_rewards(outcome) };
+                    }
+                });
+                unsafe { reward_ui::native_test_set_yield_hook(None) };
+                trace_update();
+                traces.push(UPDATE_TRACE.lock().unwrap().clone());
+                ends.push(capture_memory());
+            }
+            script(&[]);
+            let first = traces[0].iter().zip(&traces[1]).position(|(a, b)| a != b);
+            let waits = traces[0].len();
+            let difference = first_difference(&ends[0], &ends[1]);
+            if first.is_none() && waits == traces[1].len() && difference.is_none() {
+                return (waits, None);
+            }
+            (waits, Some(format!("outcome {outcome} seed {seed}: first differing wait {first:?} of {waits}/{}, end {difference:?}", traces[1].len())))
+        }
+
+        #[test]
+        fn battle_rewards_match_the_rom() {
+            let Some(_guard) = setup() else { return };
+            let mut failures = Vec::new();
+            let mut longest = 0;
+            for (outcome, seeds) in [(1u8, 0..32u32), (0, 0..6), (2, 0..4), (3, 0..4)] {
+                for seed in seeds {
+                    stage_battle_rewards(seed);
+                    let (waits, failure) = compare_rewards(outcome, seed);
+                    longest = longest.max(waits);
+                    failures.extend(failure);
+                }
+            }
+            assert!(failures.is_empty(), "{} failures, first: {:#?}", failures.len(), &failures[..failures.len().min(8)]);
+            assert!(longest > 100, "expected level ups with point dividing, longest run {longest}");
+        }
+
         #[test]
         fn presenting_battle_results_matches_the_rom() {
             let Some(_guard) = setup() else { return };
