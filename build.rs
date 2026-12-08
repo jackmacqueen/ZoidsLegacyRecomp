@@ -42,6 +42,8 @@ const DECOMP_M1_SOURCES: &[&str] = &[
     "events/scenes/play_battle_background_scroll_scene.c",
     "graphics/wave_scroll_callback.c",
     "battle/apply_battle_auxiliary_pilot_effects.c",
+    "battle/show_battle_unit_status_viewer.c",
+    "battle/get_battle_pilot_display_name.c",
     "battle/deck_commands/append_deck_command_catalog_rows.c",
     "battle/deck_commands/append_selected_deck_command_rows.c",
     "battle/deck_commands/edit_player_deck_commands.c",

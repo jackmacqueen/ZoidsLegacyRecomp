@@ -10855,6 +10855,92 @@ mod tests {
             assert!(failures.is_empty(), "{} failures, first: {:#?}", failures.len(), &failures[..failures.len().min(8)]);
         }
 
+        static VIEWER_KEYS: std::sync::Mutex<Vec<u16>> = std::sync::Mutex::new(Vec::new());
+
+        /// Holds the scripted key for each wait; after the last one, presses B.
+        extern "C" fn viewer_update() {
+            if ROM_SIDE.load(std::sync::atomic::Ordering::Relaxed) {
+                rom_update();
+            } else {
+                host_update();
+            }
+            let n = UPDATE_TRACE.lock().unwrap().len();
+            let keys = VIEWER_KEYS.lock().unwrap();
+            assert!(n < keys.len() + 10, "the screen never closes");
+            wr16(0x0300_6034, keys.get(n - 1).copied().unwrap_or(0));
+            wr16(0x0300_000E, if n >= keys.len() { 2 } else { 0 });
+        }
+
+        #[test]
+        fn the_battle_status_screen_matches_the_rom() {
+            unsafe extern "C" {
+                #[link_name = "func_080C8538"]
+                fn show_status(side: u8, slot: u8);
+                #[link_name = "func_080E9924"]
+                fn pilot_display_name(side: u8, pilot: u8) -> u32;
+            }
+            let Some(_guard) = setup() else { return };
+            let mut failures = Vec::new();
+            for case in 0..60u32 {
+                let mut random = case.wrapping_mul(2_654_435_761).wrapping_add(7);
+                let mut next = |limit: u32| {
+                    random = random.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+                    (random >> 16) % limit
+                };
+                stage_battle_rewards(case);
+                stage_combination_units([25, 5, 11, 64, 17, 113]);
+                // how many of the units are gone
+                let gone = [0, 3, 6, 8][(case % 4) as usize];
+                let (side, slot) = (next(2), next(6));
+                for s in 0..2u32 {
+                    for u in 0..6u32 {
+                        let unit = unit_addr(s, u);
+                        let mut flags = if next(10) < gone && !(s == side && u == slot) { 8 } else { 0 };
+                        if next(5) == 0 {
+                            flags |= 0x40; // stats not shown
+                        }
+                        wr16(unit + 4, flags);
+                        wr16(unit + 6, [5, 20, 4000, 99][next(4) as usize]);
+                        wr16(unit + 8, next(200) as u16);
+                        wr16(unit + 10, next(200) as u16);
+                        wr16(unit + 16, next(60) as u16);
+                        for stat in 29..38 {
+                            wr16(unit + stat * 2, next(400) as u16);
+                        }
+                        wr8(unit + 112, [1, 2, 54, 55, 96, 7][next(6) as usize]);
+                        wr8(unit + 112 + 0x30, next(99) as u8);
+                        for (effect, chance) in [(25, 3), (24, 3), (28, 3), (21, 3)] {
+                            if next(chance) == 0 {
+                                add(s as i32, u as i32, -1, 0, 0, 1, effect, 5, 0, 0);
+                            }
+                        }
+                    }
+                }
+                let keys: Vec<u16> = (0..40).map(|_| [0, 0x10, 0x20, 0x40, 0x80, 0x20, 0x10, 0x30, 0x60][next(9) as usize]).collect();
+                *VIEWER_KEYS.lock().unwrap() = keys;
+                // opened with A, so no direction is held on the first frame
+                wr16(0x0300_6034, 0);
+                wr16(0x0300_000E, 0);
+                let run = || unsafe { show_status(side as u8, slot as u8) };
+                failures.extend(compare_waiting(viewer_update, &run, 0x080C_8538, &[side, slot], &format!("case {case}")));
+            }
+            for flags in [0u8, 0xFF] {
+                for i in 0..0x400 {
+                    wr8(0x0202_17B4 + i, flags);
+                }
+                for pilot in 0..=255u8 {
+                    for side in 0..2u8 {
+                        let c = unsafe { pilot_display_name(side, pilot) };
+                        let rom = run_rom(0x080E_9924, &[u32::from(side), u32::from(pilot)]);
+                        if c != rom && failures.len() < 20 {
+                            failures.push(format!("name {side},{pilot}: C {c:#x}, ROM {rom:#x}"));
+                        }
+                    }
+                }
+            }
+            assert!(failures.is_empty(), "{} failures, first: {:#?}", failures.len(), &failures[..failures.len().min(8)]);
+        }
+
         #[test]
         fn presenting_battle_results_matches_the_rom() {
             let Some(_guard) = setup() else { return };

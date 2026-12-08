@@ -12,19 +12,19 @@ Read `DESHIMMING_GUIDE.md` for the full breakdown of which shims stay permanentl
 
 ### Current Shim Status
 - `native_shims/field_shims.c` — **Done** (file deleted).
-- `native_shims/battle_shims.c` — **RunBattle is now the real decomp** (`game/modes/run_battle.c`, rewritten as a phase-dispatch state machine). The file only holds TEMPORARY empty stubs for 3 unported callees. Already de-shimmed (real decomp C): `CalculateBattleHitRate`, `CalculateBattleDamage`, `InitializePlayerBattleUnits`, `RollBattleActionOutcomes`, `ApplyBattleEquipmentEffects`, `CreateBattleUnitSprites`, `ConfigureBattleUnitSprites`, `UpdateBattleUnitSpriteMotion`, `StartBattleCameraTransition`.
+- `native_shims/battle_shims.c` — **RunBattle is now the real decomp** (`game/modes/run_battle.c`, rewritten as a phase-dispatch state machine). The file only holds TEMPORARY empty stubs for 2 unported callees. Already de-shimmed (real decomp C): `CalculateBattleHitRate`, `CalculateBattleDamage`, `InitializePlayerBattleUnits`, `RollBattleActionOutcomes`, `ApplyBattleEquipmentEffects`, `CreateBattleUnitSprites`, `ConfigureBattleUnitSprites`, `UpdateBattleUnitSpriteMotion`, `StartBattleCameraTransition`.
 - `native_shims/pause_menu_shims.c` — **8 remaining**: `RunRecoveryItemMenu`, `DrawEquipmentStats`, `ShowZoidModelStatsAndEquipment`, `RunZoidDataMenu`, `RunPlayerEquipmentMenu`, `RunPlayerPilotAssignmentMenu`, `RunPlayerTeamFormationMenu`, `RunPauseMenu`.
 - `native_shims/shop_shims.c` — **7 remaining**: `RunItemShop`, `RunEquipmentShop`, `RunDestroyedZoidRepairMenu`, `RunZoidDevelopmentMenu`, `RunZoidSaleMenu`, `RunZoidCauDevelopmentMenu`, `RunZoidCustomizationMenu`.
 - **Keep permanently (do NOT de-shim):** `native_bridge.c`, `bios_shims.c`, `task_scheduler.c`, `audio_stubs.c`, `sram_and_menus.c`, and the hardware/64-bit ABI bridges in `native_overrides.c`.
 - A shim silently wins over a decomp definition of the same `func_08...` symbol (the link does not fail), even in a "permanent" file. Empty `UnlockZoidData` and `AddZoidCoresToInventory` stubs hid the compiled ones this way. When porting or debugging, check `native_shims/` for the address too.
 
 ### Next `RunBattle` Dependency Targets
-Update: link-cable functions are now permanent no-op stubs in `native_overrides.c`, and 3 more have TEMPORARY stubs in `battle_shims.c` (PrepareBattleDeckCommandData, ExecuteBattleDeckCommand, ShowBattleUnitStatusViewer). `RollBattleActionOutcomes` and `FindActiveBattleAuxiliaryPilotEffectValue` are now real ports with tests. Replace each with the real port. `run_battle.c` is compiled. Only the earliest phases (enemy announcement, main menu) are exercised by `headless_battle_enter_start_step_and_exit`; the rest were decoded by hand from the m2c output and are untested. Link-cable phases are ported but dead (the link stubs never complete).
+Update: link-cable functions are now permanent no-op stubs in `native_overrides.c`, and the 2 deck command functions have TEMPORARY stubs in `battle_shims.c` (PrepareBattleDeckCommandData, ExecuteBattleDeckCommand). `RollBattleActionOutcomes` and `FindActiveBattleAuxiliaryPilotEffectValue` are now real ports with tests. Replace each with the real port. `run_battle.c` is compiled. Only the earliest phases (enemy announcement, main menu) are exercised by `headless_battle_enter_start_step_and_exit`; the rest were decoded by hand from the m2c output and are untested. Link-cable phases are ported but dead (the link stubs never complete).
 
 Earlier verification: listing every `asm("func_08...")` that `game/modes/run_battle.c` references and checking which are defined in the current build: **84 referenced, 69 defined, 15 missing** (`BuildBattleActionChoices`, `BuildBattleEquipmentStats`, `IsBattleCombinedAttackLeader`, `IsBattleTargetInRange`, `GetBattleRowDistance`, `SelectPlayerBattleDeckCommand`, `IsBattleCombinationFormationValid` are now compiled and tested; the menu loop itself is untested, only its requirement checks via `GetDeckCommandRequirementFailure`). All 16 must exist before the real `RunBattle` (4926 lines, ~950 asm/register hits) can be compiled in. Sizes are decomp lines (`src/` relative):
 - **Link cable (small, not game logic; fine to keep as permanent no-op stubs in `native_overrides.c`):** `StopLinkConnection` (13), `BeginLinkSend` (16), `PollLinkSend` (119), `BeginLinkReceive` (17), `PollLinkReceive` (108).
 - **Medium:** `AnimateBattleCombinationDeparture`/`Arrival` (done, compared with the ROM); `ApplyBattleAuxiliaryPilotEffects` (done, compared with the ROM); `PrepareBattleDeckCommandData` (892); `PresentQueuedBattleEffectResults` (done).
-- **Large:** `ShowBattleUnitStatusViewer` (1073), `ExecuteBattleDeckCommand` (5825).
+- **Large:** `ShowBattleUnitStatusViewer` (done, compared with the ROM), `ExecuteBattleDeckCommand` (5825).
 - Dependencies are transitive: each target above may pull in more uncompiled callees, so re-run the check after each port.
 
 ### Battle scene (game mode 10, `RunBattleScene`): wired in and running
@@ -56,6 +56,9 @@ The story script commands that stage a battle scene (`events/commands/event_batt
 ### Functions only reached through ROM pointers
 A call-graph check misses these, and a missing one aborts under `ZOIDS_STRICT_CALLBACKS`. To find them, scan the ROM for words equal to `address | 1` of a `source-map.csv` function that the built binary does not define. Still missing (besides audio, serial link and dead code): the event commands `EventOpenArmorShop`, `EventOfferPulseEmotionGrowth`, `EventLevelUpPulse`, `EventGrantPulseEffect`, and the story scenes in `events/scenes/` that `EventCallSceneFunction` runs, except `PlayBattleBackgroundScrollScene`.
 
+### Challenge mode
+Not reachable: `RunChallengeMenu` is not compiled, and neither is the `InitializeChallengeBattleUnits` it calls. Port them together.
+
 ### Null-pilot reads
 The GBA tolerates reading through a null pilot pointer (protected BIOS memory); the host segfaults. `RecalculateBattleUnitStats` is guarded for the disabled-pilot case. Watch for the same pattern in ports.
 
@@ -82,7 +85,7 @@ cargo test
 ```
 - `.cargo/config.toml` sets `ZOIDS_STRICT_CALLBACKS = "1"` by default.
 - Speed: tests build the Rust at `opt-level = 1` and the build script at 2, while the C stays at `-O0` in debug builds (`new_c_build` in `build.rs`) and compiles in parallel. Tests share one GBA memory, so they run one at a time under `ENGINE_LOCK`; a slow comparison can split itself over child processes with `shard_across_processes`.
-- `build.rs` must pass `run_static_porting_checks()` with zero warnings, and all 346 tests (`ppu::tests::*`, `ffi::tests::*`, and `ffi::tests::battle_c::*`) must pass.
+- `build.rs` must pass `run_static_porting_checks()` with zero warnings, and all 347 tests (`ppu::tests::*`, `ffi::tests::*`, and `ffi::tests::battle_c::*`) must pass.
 - `ffi::tests::battle_c::*` (in `src/ffi.rs`) call the ported battle C directly through FFI by `func_08...` alias and poke/read GBA memory at its real fixed addresses (RAM, ROM, sprites). When you port a function, add tests there; a good check is to mutate the C and confirm a test fails (beware equivalent mutants). They `return` early if no ROM is loaded, so a missing `ZoidsLegacy.gba` makes them pass vacuously.
 - Known open question: `AddBattleEffect`'s slot scan can reach index 32 (one past `effects[]`) because it wraps only when `slot > 0x1F`; the C matches the m2c output but is untested for a full table.
 

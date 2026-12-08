@@ -5,8 +5,6 @@
  */
 int PrepareBattleDeckCommandData(int a) asm("func_080C25DC");
 void ExecuteBattleDeckCommand(unsigned char a) asm("func_080C35C4");
-void ShowBattleUnitStatusViewer(int a, unsigned char b) asm("func_080C8538");
 
 int PrepareBattleDeckCommandData(int a) { (void)a; return 0; }
 void ExecuteBattleDeckCommand(unsigned char a) { (void)a; }
-void ShowBattleUnitStatusViewer(int a, unsigned char b) { (void)a; (void)b; }
