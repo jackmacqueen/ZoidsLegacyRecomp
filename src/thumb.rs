@@ -23,7 +23,7 @@ fn open_bus(address: u32, size: u32) -> u32 {
     if size == 4 { value } else { value & ((1 << (size * 8)) - 1) }
 }
 
-const STEP_LIMIT: u32 = 20_000_000;
+const STEP_LIMIT: u32 = 2_000_000_000;
 
 /// What the host provides in place of interpreted code.
 pub trait Host {

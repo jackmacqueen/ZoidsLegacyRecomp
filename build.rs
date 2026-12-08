@@ -812,6 +812,12 @@ const DECOMP_M1_SOURCES: &[&str] = &[
     "ui/draw_equipment_stats.c",
     "ui/show_zoid_model_stats_and_equipment.c",
     "game/modes/run_item_shop.c",
+    "zoids/detach_player_pilot_from_zoid.c",
+    "ui/run_destroyed_zoid_repair_menu.c",
+    "ui/run_zoid_development_menu.c",
+    "ui/run_zoid_cau_development_menu.c",
+    "ui/run_zoid_customization_menu.c",
+    "ui/run_zoid_sale_menu.c",
     "game/modes/run_equipment_shop.c",
     "ui/create_title_menu_selection_sprites.c",
     "ui/destroy_player_selection_status_sprites.c",
@@ -1761,7 +1767,6 @@ fn main() {
         "sram_and_menus.c",
         "battle_shims.c",
         "pause_menu_shims.c",
-        "shop_shims.c",
     ];
     let mut shim_texts = Vec::new();
     for f in &shim_files {
@@ -1934,7 +1939,6 @@ fn main() {
         .file(shims_dir.join("sram_and_menus.c"))
         .file(shims_dir.join("battle_shims.c"))
         .file(shims_dir.join("pause_menu_shims.c"))
-        .file(shims_dir.join("shop_shims.c"))
         .file(&rom_table_path)
         .flag("-std=gnu11")
         .flag("-O2")

@@ -25,7 +25,7 @@ Do **not** de-shim these — they emulate GBA hardware and bridge 32-bit GBA mem
 - `native_shims/field_shims.c` — **Done** (file deleted).
 - `native_shims/battle_shims.c` — **no game-logic shim left**: the real `RunBattle` is compiled. The file now only holds TEMPORARY empty stubs for 8 unported callees (see CLAUDE.md). Done: `CalculateBattleHitRate`, `CalculateBattleDamage`, `InitializePlayerBattleUnits`, `RollBattleActionOutcomes`, `ApplyBattleEquipmentEffects`, `CreateBattleUnitSprites`, `ConfigureBattleUnitSprites`, `UpdateBattleUnitSpriteMotion`, `StartBattleCameraTransition`.
 - `native_shims/pause_menu_shims.c` — **8 remaining** (`RunRecoveryItemMenu`, `DrawEquipmentStats`, `ShowZoidModelStatsAndEquipment`, `RunZoidDataMenu`, `RunPlayerEquipmentMenu`, `RunPlayerPilotAssignmentMenu`, `RunPlayerTeamFormationMenu`, `RunPauseMenu`).
-- `native_shims/shop_shims.c` — **7 remaining** (`RunItemShop`, `RunEquipmentShop`, `RunDestroyedZoidRepairMenu`, `RunZoidDevelopmentMenu`, `RunZoidSaleMenu`, `RunZoidCauDevelopmentMenu`, `RunZoidCustomizationMenu`).
+- `native_shims/shop_shims.c` — **Done** (file deleted).
 
 ---
 

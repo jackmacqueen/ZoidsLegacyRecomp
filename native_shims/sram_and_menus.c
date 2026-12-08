@@ -69,23 +69,6 @@ extern void YieldTaskForUpdates(s32) asm("func_080ED17C");
 extern void RecalculateZoidStats(void *, s32) asm("func_080E5880");
 extern void RunPlayerNameEntry(u8 save_after_confirmation) asm("func_0809CC94");
 
-void DetachPlayerPilotFromZoid(s32 stored_pilot_slot) asm("func_080E700C");
-void DetachPlayerPilotFromZoid(s32 stored_pilot_slot) {
-    u32 pilot_base = 0x02027378u;
-    u32 zoid_base = 0x020218E8u;
-    u8 *pilot = (u8 *)GBA_PTR(pilot_base + ((u32)(u8)stored_pilot_slot << 6));
-    u8 zoid_slot = pilot[0x15];
-    if (zoid_slot != 0) {
-        u8 *zoid = (u8 *)GBA_PTR(zoid_base + (u32)zoid_slot * 0x70u);
-        if (*(u16 *)zoid & 4u) {
-            *(u16 *)pilot &= 0xFFFBu;
-        }
-        pilot[0x15] = 0;
-        zoid[0x4C] = 0;
-        RecalculateZoidStats(zoid, 0);
-    }
-}
-
 void RunMenuScript(uintptr_t script_addr) asm("func_08098BB4");
 
 void ReportBadMenuScript(const u8 *cursor) {

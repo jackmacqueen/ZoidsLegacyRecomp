@@ -11923,6 +11923,252 @@ mod tests {
             assert!(spent > 5 && earned > 5, "spent {spent}, earned {earned}");
         }
 
+        /// A save with several Zoids in all sorts of conditions.
+        fn stage_lab(next: &mut impl FnMut(u32) -> u32) {
+            unsafe extern "C" {
+                #[link_name = "func_0809A00C"]
+                fn new_game();
+                #[link_name = "func_080E5A18"]
+                fn add_zoid(model: i32, variant: i32) -> i32;
+                #[link_name = "func_080E5C8C"]
+                fn add_zoid_with_pilot(model: u8, variant: u8, pilot: u8) -> i32;
+                #[link_name = "func_080E5FA8"]
+                fn join_team(team_slot: i32, zoid_slot: i32) -> i32;
+            }
+            on_game_stack(&|| unsafe { new_game() });
+            let count = 1 + next(14);
+            // models that something can be built from, so that recipes can be met
+            let bases: Vec<u32> = (1..150).map(|m| u32::from(rd8(0x087B_1E04 + m * 12))).filter(|&b| b != 0 && b <= 150).collect();
+            for i in 0..count {
+                let model = if next(2) == 0 { bases[next(bases.len() as u32) as usize] } else { 1 + next(150) };
+                let variant = next(8);
+                let pilot = if i == 0 { 1 } else if next(3) == 0 { 2 + next(8) } else { 0 };
+                let slot = std::cell::Cell::new(0);
+                on_game_stack(&|| unsafe {
+                    slot.set(if pilot != 0 {
+                        add_zoid_with_pilot(model as u8, variant as u8, pilot as u8)
+                    } else {
+                        add_zoid(model as i32, variant as i32)
+                    });
+                    if i < 6 && model % 3 == 0 {
+                        join_team(i as i32, slot.get());
+                    }
+                });
+                let slot = slot.get() as u32;
+                if slot == 0 || slot > 200 {
+                    continue;
+                }
+                let zoid = 0x0202_18E8 + slot * 0x70;
+                let condition = [0, 0, 0, 0, 1, 2, 8, 8, 9, 10, 16, 4][next(12) as usize];
+                wr16(zoid + 4, rd16(zoid + 4) & !0x1F | condition);
+                if next(3) == 0 {
+                    wr16(zoid + 6, next(30) as u16);
+                }
+                for form in 0..6 {
+                    wr8(zoid + 18 + form, [0, 1, 2][next(3) as usize]);
+                    wr8(zoid + 24 + form, [0, 1, 4, 5][next(4) as usize]);
+                    for weapon in 0..4 {
+                        wr8(zoid + 30 + form * 4 + weapon, [0, 2, 4, 5][next(4) as usize]);
+                    }
+                }
+                // two of the same weapon, and ranks that price work off the scale
+                if next(3) == 0 {
+                    wr16(zoid + 86, rd16(zoid + 82));
+                }
+                if next(8) == 0 {
+                    wr8(zoid + 57, 255);
+                    wr16(zoid + 64, 900);
+                    wr16(zoid + 70, 9000);
+                }
+                for part in 4..8 {
+                    if next(2) == 0 {
+                        wr16(zoid + 82 + part * 4, 1 + next(120) as u16);
+                    }
+                }
+            }
+            for id in 0..256 {
+                wr8(0x0202_8218 + id, if next(4) == 0 { [98, 99][next(2) as usize] } else { 0 });
+            }
+            let rich = next(3) != 0;
+            for core in 1..80 {
+                wr8(0x0202_17FE + core, u8::from(rich || next(2) == 0) * 3);
+            }
+            for word in 0..8 {
+                wr32(0x0202_17B4 + word * 4, if next(2) == 0 { u32::MAX } else { 0x5555_5555 << next(2) });
+                // the models that can be developed
+                wr32(0x0202_1858 + word * 4, if next(2) == 0 { u32::MAX } else { 0x1111_1111 << next(4) });
+            }
+            wr32(0x0202_82E8, [0, 400, 30_000, 9_999_999, 9_999_999][next(5) as usize]);
+        }
+
+        #[test]
+        fn zoid_lab_menus_match_the_rom() {
+            const SHARDS: u32 = 8;
+            // only to skip when there is no ROM; the children do the work
+            if setup().is_none() {
+                return;
+            }
+            let shard = match shard_across_processes(SHARDS) {
+                Ok(shard) => shard,
+                Err(results) => {
+                    // spent money, sold or built a Zoid, changed a model, repainted, learnt a form
+                    let mut did = [0u32; 5];
+                    for result in results {
+                        for (total, n) in did.iter_mut().zip(result.split(',')) {
+                            *total += n.parse::<u32>().unwrap();
+                        }
+                    }
+                    assert!(did.iter().all(|&n| n > 0), "{did:?}");
+                    return;
+                }
+            };
+            let Some(_guard) = setup() else { return };
+            unsafe extern "C" {
+                #[link_name = "func_080BA588"]
+                fn run_zoids_lab();
+            }
+            {
+                let mut failures: Vec<String> = Vec::new();
+                let mut did = [0u32; 5];
+                for case in (0..400u32).filter(|c| c % SHARDS == shard) {
+                    let mut next = random_from(1600 + case);
+                    stage_menus(case);
+                    stage_lab(&mut next);
+                    wr32(0x0202_1690, 8);
+                    shopping_keys(&mut next);
+                    // start each case on one of the five menus
+                    let mut keys = vec![0; 4];
+                    for _ in 0..case % 5 {
+                        keys.extend([0x80, 0]);
+                    }
+                    keys.extend([1, 0]);
+                    keys.extend(MENU_KEY_SCRIPT.lock().unwrap().iter().copied());
+                    *MENU_KEY_SCRIPT.lock().unwrap() = keys;
+                    let forms = || -> u32 { (1..30).map(|slot| u32::from(rd8(0x0202_18EB + slot * 0x70)).count_ones()).sum() };
+                    let forms_before = forms();
+                    let roster = || -> Vec<(u8, u8)> {
+                        (1..30).map(|slot| (rd8(0x0202_18E8 + slot * 0x70), rd8(0x0202_18E9 + slot * 0x70))).collect()
+                    };
+                    // in some cases every recipe is cheap and built from the first Zoid
+                    let recipes: Vec<u32> = (0..0x100 * 12 / 4).map(|i| rd32(0x087B_1E04 + i * 4)).collect();
+                    if case % 20 == 1 || case % 20 == 2 {
+                        let first = 0x0202_18E8 + 0x70;
+                        wr16(first + 4, rd16(first + 4) & !0x1F);
+                        wr32(0x0202_82E8, 9_999_999);
+                        // and the player just keeps agreeing
+                        let mut keys = vec![0; 4];
+                        for _ in 0..case % 5 {
+                            keys.extend([0x80, 0]);
+                        }
+                        for _ in 0..14 {
+                            keys.extend([1, 0, 0, 0, 0, 0]);
+                        }
+                        *MENU_KEY_SCRIPT.lock().unwrap() = keys;
+                        // forms come from a group of Zoids rather than one model
+                        let base = if case % 20 == 2 {
+                            wr8(first, rd8(0x087A_1F8C));
+                            200
+                        } else {
+                            u32::from(rd8(first))
+                        };
+                        wr32(0x0202_1858, u32::MAX);
+                        for model in 1..0x100 {
+                            wr32(0x087B_1E04 + model * 12, base);
+                            wr32(0x087B_1E04 + model * 12 + 4, 100);
+                        }
+                    }
+                    let script_keys = |presses: &[(u16, u32)]| {
+                        let mut keys = vec![0; 4];
+                        for &(key, times) in presses {
+                            for _ in 0..times {
+                                keys.extend([key, 0, 0, 0, 0, 0]);
+                            }
+                        }
+                        *MENU_KEY_SCRIPT.lock().unwrap() = keys;
+                    };
+                    if case % 40 == 0 {
+                        // eleven wrecks: the last page of the repair list holds one
+                        unsafe extern "C" {
+                            #[link_name = "func_080E5A18"]
+                            fn add_zoid(model: i32, variant: i32) -> i32;
+                        }
+                        on_game_stack(&|| unsafe {
+                            for _ in 0..14 {
+                                add_zoid(5, 0);
+                            }
+                        });
+                        for slot in 1..30 {
+                            let zoid = 0x0202_18E8 + slot * 0x70;
+                            if rd8(zoid) != 0 {
+                                let wrecked = if slot <= 11 { 9 } else { 0 };
+                                wr16(zoid + 4, rd16(zoid + 4) & !0x1F | wrecked);
+                            }
+                        }
+                        wr32(0x0202_82E8, 9_999_999);
+                        script_keys(&[(1, 1), (0x10, 3), (1, 3), (0x80, 4), (1, 2)]);
+                    }
+                    if case % 40 == 6 {
+                        // back out of the colour picker after choosing a Zoid to remodel
+                        let first = 0x0202_18E8 + 0x70;
+                        wr16(first + 4, rd16(first + 4) & !0x1F);
+                        wr32(0x0202_82E8, 9_999_999);
+                        wr32(0x0202_1858, u32::MAX);
+                        for model in 1..0x100 {
+                            wr32(0x087B_1E04 + model * 12, u32::from(rd8(first)));
+                            wr32(0x087B_1E04 + model * 12 + 4, 100);
+                        }
+                        script_keys(&[(0x80, 1), (1, 5 + case / 40 % 4), (2, 1), (1, 6)]);
+                    }
+                    let before = (rd32(0x0202_82E8), roster());
+                    let c = || unsafe { run_zoids_lab() };
+                    failures.extend(compare_shop(&c, 0x080B_A588, &format!("case {case}")));
+                    for (i, &word) in recipes.iter().enumerate() {
+                        wr32(0x087B_1E04 + i as u32 * 4, word);
+                    }
+                    let after = (rd32(0x0202_82E8), roster());
+                    did[0] += u32::from(after.0 < before.0);
+                    let count = |r: &Vec<(u8, u8)>| r.iter().filter(|z| z.0 != 0).count();
+                    did[1] += u32::from(count(&after.1) != count(&before.1));
+                    did[2] += u32::from(before.1.iter().zip(&after.1).any(|(a, b)| a.0 != 0 && b.0 != 0 && a.0 != b.0));
+                    did[3] += u32::from(before.1.iter().zip(&after.1).any(|(a, b)| a.0 == b.0 && a.1 != b.1));
+                    did[4] += u32::from(forms() > forms_before);
+                    assert!(failures.len() < 4, "{failures:#?}");
+                }
+                assert!(failures.is_empty(), "{failures:#?}");
+                println!("SHARD:{},{},{},{},{}", did[0], did[1], did[2], did[3], did[4]);
+            }
+        }
+
+        #[test]
+        fn pilot_changes_and_ability_lookups_match_the_rom() {
+            let Some(_guard) = setup() else { return };
+            unsafe extern "C" {
+                #[link_name = "func_080E700C"]
+                fn detach(pilot_slot: i32);
+                #[link_name = "func_080E74F0"]
+                fn find(abilities: usize, kind: i32, context: i32) -> i32;
+            }
+            let mut next = random_from(1700);
+            let set = 0x0203_F000u32;
+            for case in 0..20_000 {
+                for slot in 0..10 {
+                    wr8(set + 8 + slot, next(48) as u8);
+                    wr16(set + 18 + slot * 2, next(8) as u16);
+                }
+                let (kind, context) = (next(48), next(256));
+                let ours = unsafe { find(set as usize, kind as i32, context as i32) };
+                assert_eq!(ours as u32, run_rom(0x080E_74F0, &[set, kind, context]), "lookup {case}: {kind} {context}");
+            }
+            for case in 0..60 {
+                let mut next = random_from(1800 + case);
+                stage_menus(case);
+                stage_lab(&mut next);
+                let pilot = next(10);
+                let c = move || unsafe { detach(pilot as i32) };
+                assert_eq!(compare_with_rom(&c, 0x080E_700C, &[pilot]), None, "detach {case}");
+            }
+        }
+
         #[test]
         fn presenting_battle_results_matches_the_rom() {
             let Some(_guard) = setup() else { return };
