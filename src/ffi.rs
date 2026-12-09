@@ -11007,6 +11007,25 @@ mod tests {
             assert!(UPDATE_TRACE.lock().unwrap().len() > 7000, "the credits did not scroll all the way");
         }
 
+        mod window_shapes {
+            unsafe extern "C" {
+                #[link_name = "func_0809570C"]
+                pub fn scaled();
+                #[link_name = "func_08095864"]
+                pub fn polygon();
+                #[link_name = "func_08095B84"]
+                pub fn rotating_split();
+                #[link_name = "func_08095EE4"]
+                pub fn chevron();
+                #[link_name = "func_080966B4"]
+                pub fn square(x: i32, y: i32, half: i32);
+                #[link_name = "func_08096080"]
+                pub fn update_registers(full: u8);
+                #[link_name = "func_08096774"]
+                pub fn transition_frame();
+            }
+        }
+
         mod title_screen {
             unsafe extern "C" {
                 #[link_name = "func_0809BB74"]
@@ -12174,6 +12193,259 @@ mod tests {
                 let theirs = run_rom(0x0809_79A4, &[count, TEXT_SCRATCH]);
                 assert_eq!((ours, first_difference(&after, &capture_memory())), (theirs, None), "search {case}");
             }
+        }
+
+        /// Fills the window state (0x03005EE0..0x03005F80) with plausible random values.
+        fn random_window_state(next: &mut impl FnMut(u32) -> u32) {
+            for address in 0x0300_5EE0..0x0300_5F80u32 {
+                wr8(address, next(256) as u8);
+            }
+            for address in 0x0200_0000..0x0200_0A00u32 {
+                wr8(address, next(256) as u8);
+            }
+            wr8(0x0300_5F12, next(2) as u8);
+            wr8(0x0300_5F10, next(2) as u8);
+            wr8(0x0300_5F11, next(2) as u8);
+            wr16(0x0300_5EF4, next(300) as u16);
+            wr8(0x0300_5EE8, (next(7) | if next(2) == 0 { 8 } else { 0 }) as u8);
+            wr8(0x0300_5EF7, (next(7) | if next(2) == 0 { 8 } else { 0 }) as u8);
+        }
+
+        #[test]
+        fn simple_window_shapes_match_the_rom() {
+            let Some(_guard) = setup() else { return };
+            let mut failures = Vec::new();
+            for seed in 0..200u32 {
+                let mut next = random_from(seed + 5000);
+                random_window_state(&mut next);
+                let before = capture_memory();
+                let cases: [(&str, u32, Vec<u32>, &dyn Fn()); 3] = [
+                    ("chevron", 0x0809_5EE4, vec![], &|| unsafe { window_shapes::chevron() }),
+                    ("square", 0x0809_66B4, vec![next(240), next(160), next(100)], &|| ()),
+                    ("registers", 0x0809_6080, vec![next(2)], &|| ()),
+                ];
+                for (name, rom, args, c) in cases {
+                    restore_memory(&before);
+                    match name {
+                        "square" => unsafe { window_shapes::square(args[0] as i32, args[1] as i32, args[2] as i32) },
+                        "registers" => unsafe { window_shapes::update_registers(args[0] as u8) },
+                        _ => c(),
+                    }
+                    let ours = capture_memory();
+                    restore_memory(&before);
+                    run_rom(rom, &args);
+                    if let Some(difference) = first_difference(&ours, &capture_memory()) {
+                        failures.push(format!("{name} seed {seed}: {difference}"));
+                    }
+                }
+            }
+            assert!(failures.is_empty(), "{} failures, first: {:#?}", failures.len(), &failures[..failures.len().min(6)]);
+        }
+
+        #[test]
+        fn scanline_window_builders_match_the_rom() {
+            let Some(_guard) = setup() else { return };
+            let mut failures = Vec::new();
+            for seed in 0..300u32 {
+                let mut next = random_from(seed + 9000);
+                random_window_state(&mut next);
+                // two row tables of (left, right) pairs for the scaled windows
+                for table in 0..2u32 {
+                    let at = 0x0200_1000 + table * 0x400;
+                    for row in 0..0x100u32 {
+                        let left = next(300) as i32 - 30;
+                        let right = if next(4) == 0 { left - next(20) as i32 } else { left + next(260) as i32 };
+                        wr16(at + row * 4, left as u16);
+                        wr16(at + row * 4 + 2, right as u16);
+                    }
+                    wr32(0x0300_5F04 + table * 4, if next(5) == 0 { 0 } else { at });
+                    wr16(0x0300_5EEA + table * 2, if next(5) == 0 { 0 } else { next(0x400) as u16 });
+                    wr16(0x0300_5EEE + table * 2, if next(5) == 0 { 0 } else { next(0x400) as u16 });
+                }
+                // polygons ending in a zero count
+                let mut at = 0x0201_0000;
+                for _ in 0..next(4) {
+                    let count = 3 + next(4);
+                    wr16(at, count as u16);
+                    for vertex in 0..count {
+                        wr16(at + 2 + vertex * 4, (next(340) as i32 - 50) as u16);
+                        wr16(at + 4 + vertex * 4, (next(240) as i32 - 40) as u16);
+                    }
+                    at += 2 + count * 4;
+                }
+                wr16(at, 0);
+                wr32(0x0300_5F0C, 0x0201_0000);
+                wr8(0x0300_5EF2, next(256) as u8);
+                let before = capture_memory();
+                let cases: [(&str, u32, unsafe extern "C" fn()); 3] = [
+                    ("scaled", 0x0809_570C, window_shapes::scaled),
+                    ("polygon", 0x0809_5864, window_shapes::polygon),
+                    ("rotating split", 0x0809_5B84, window_shapes::rotating_split),
+                ];
+                for (name, rom, c) in cases {
+                    restore_memory(&before);
+                    unsafe { c() };
+                    let ours = capture_memory();
+                    restore_memory(&before);
+                    run_rom(rom, &[]);
+                    if let Some(difference) = first_difference(&ours, &capture_memory()) {
+                        failures.push(format!("{name} seed {seed}: {difference}"));
+                    }
+                }
+            }
+            assert!(failures.is_empty(), "{} failures, first: {:#?}", failures.len(), &failures[..failures.len().min(8)]);
+        }
+
+        #[test]
+        fn screen_transition_frames_match_the_rom() {
+            let Some(_guard) = setup() else { return };
+            let mut failures = Vec::new();
+            for seed in 0..1500u32 {
+                let mut next = random_from(seed + 31_000);
+                random_window_state(&mut next);
+                for address in 0x0200_0B40..0x0200_2900u32 {
+                    wr8(address, next(256) as u8);
+                }
+                let kind = 1 + next(18);
+                let duration = 1 + next(40);
+                let progress = if next(3) == 0 { duration } else { next(duration + 1) };
+                wr8(0x0300_5F70, (kind | if next(2) == 0 { 0x40 } else { 0 } | if next(2) == 0 { 0x80 } else { 0 }) as u8);
+                wr8(0x0300_5F71, duration as u8);
+                wr8(0x0300_5F72, progress as u8);
+                wr16(0x0300_5F74, next(240) as u16);
+                wr16(0x0300_5F76, next(160) as u16);
+                wr8(0x0300_5F7A, next(2) as u8);
+                let before = capture_memory();
+                unsafe { window_shapes::transition_frame() };
+                let ours = capture_memory();
+                restore_memory(&before);
+                run_rom(0x0809_6774, &[]);
+                if let Some(difference) = first_difference(&ours, &capture_memory()) {
+                    failures.push(format!("kind {kind} {progress}/{duration} flags {:#x}: {difference}", before[0x0100_0000 - 0x0100_0000 + 0x40000 + 0x5F70]));
+                }
+            }
+            assert!(failures.is_empty(), "{} failures, first: {:#?}", failures.len(), &failures[..failures.len().min(8)]);
+        }
+
+        /// The ROM's own sprite update: only the maths is the host's.
+        struct PlainRomHost;
+        impl crate::thumb::Host for PlainRomHost {
+            fn call(&mut self, address: u32, args: [u32; 4]) -> Option<u32> {
+                match address {
+                    0x080E_CD30 => Some(unsafe { bios_div(args[0] as i32, args[1] as i32) } as u32),
+                    0x080E_CD28 => { unsafe { bios_cpu_fast_set(args[0] as usize, args[1] as usize, args[2]) }; Some(0) }
+                    0x080E_CD2C => { unsafe { bios_cpu_set(args[0] as usize, args[1] as usize, args[2]) }; Some(0) }
+                    _ => None,
+                }
+            }
+            fn call_pointer(&mut self, target: u32, _args: [u32; 4]) -> u32 {
+                panic!("a sprite callback at {target:#x}")
+            }
+        }
+
+        /// A random sprite pool whose frames and animations are in EWRAM.
+        fn random_sprite_pool(next: &mut impl FnMut(u32) -> u32) {
+            for address in 0x0300_3FE4..0x0300_5BE4u32 {
+                wr8(address, 0);
+            }
+            for address in 0x0300_027C..0x0300_067Cu32 {
+                wr8(address, next(256) as u8);
+            }
+            wr8(0x0300_0075, 1 + next(3) as u8);
+            wr32(0x0300_0078, if next(2) == 0 { 0x20 } else { 0 });
+            for i in 0..8 {
+                wr32(0x0300_0054 + i * 4, (next(0x8000) as i32 - 0x4000) as u32);
+            }
+            wr8(0x0300_5F70, if next(4) == 0 { 0x80 } else { 0 });
+            wr8(0x0203_2B9C, if next(4) == 0 { 1 } else { 0 });
+            let sizes = [(8, 8), (8, 16), (8, 32), (16, 8), (16, 16), (16, 32), (32, 8), (32, 16), (32, 32), (32, 64), (64, 32), (64, 64)];
+            for address in 0x0203_A000..0x0203_E000u32 {
+                wr8(address, 0);
+            }
+            let mut heap = 0x0203_A000u32;
+            let mut allocate = |bytes: u32| { let at = heap; heap += bytes; at };
+            let count = 1 + next(14);
+            for n in 0..count {
+                let sprite = 0x0300_3FE4 + (next(0x80)) * 0x38;
+                let frames = allocate(4 * 4);
+                for f in 0..4 {
+                    let list = allocate(20 * 4);
+                    let pieces = 1 + next(3);
+                    for p in 0..pieces {
+                        let (w, h) = sizes[next(sizes.len() as u32) as usize];
+                        let at = list + p * 20;
+                        wr16(at, next(0x200) as u16);
+                        wr16(at + 2, (next(4) | if next(3) == 0 { next(256) << 8 } else { 0 }) as u16);
+                        wr16(at + 4, (next(80) as i32 - 40) as u16);
+                        wr16(at + 6, (next(80) as i32 - 40) as u16);
+                        wr16(at + 8, w);
+                        wr16(at + 10, h);
+                        wr16(at + 12, if next(3) == 0 { next(0x300) as u16 } else { 0x100 });
+                        wr16(at + 14, if next(3) == 0 { next(0x300) as u16 } else { 0x100 });
+                        wr16(at + 16, (next(256) << 8) as u16);
+                    }
+                    wr16(list + pieces * 20, 0xFFFF);
+                    wr32(frames + f * 4, list);
+                }
+                let animations = allocate(8);
+                let mut command_lists = [0u32; 2];
+                for a in 0..2 {
+                    let commands = allocate(4 * 5);
+                    let length = 4;
+                    for c in 0..length {
+                        wr16(commands + c * 4, next(4) as u16);
+                        wr16(commands + c * 4 + 2, 1 + next(4) as u16);
+                    }
+                    wr16(commands + length * 4, 0xFFFF);
+                    wr32(animations + a * 4, commands);
+                    command_lists[a as usize] = commands;
+                }
+                let mut flags = 1 | (next(4) << 4) | (next(4) << 6) | (next(4) << 8) | (next(4) << 10);
+                for (bit, odds) in [(8, 5), (0x1000, 3), (0x6000, 2), (0x8000, 3), (0x10000, 3), (0x20000, 6), (0x40000, 2), (0x80000, 4), (0x100000, 5), (0x200000, 6), (0x400000, 4), (0x800000, 3)] {
+                    if next(odds) == 0 {
+                        flags |= bit;
+                    }
+                }
+                wr32(sprite, flags);
+                wr16(sprite + 4, (next(300) as i32 - 30) as u16);
+                wr16(sprite + 6, (next(200) as i32 - 30) as u16);
+                wr16(sprite + 8, (next(20) as i32 - 10) as u16);
+                wr16(sprite + 10, (next(20) as i32 - 10) as u16);
+                wr16(sprite + 12, match next(6) { 0 => 0x80, 1 => next(0x300) as u16, 2 if n % 3 == 0 => 0, _ => 0x100 });
+                wr16(sprite + 14, next(0x40) as u16);
+                wr8(sprite + 16, next(16) as u8);
+                wr8(sprite + 17, if next(3) == 0 { next(256) as u8 } else { 0 });
+                let animation = next(2);
+                let step = next(4);
+                wr16(sprite + 18, animation as u16);
+                wr16(sprite + 20, step as u16);
+                // at the last command, a timer one short of its duration ends the animation
+                let timer = if step == 3 && next(2) == 0 { rd16(command_lists[animation as usize] + 14) - 1 } else { next(3) as u16 };
+                wr16(sprite + 22, timer);
+                wr32(sprite + 24, frames);
+                wr32(sprite + 28, animations);
+                wr32(sprite + 32, 0x0880_0000 + next(0x1000) * 32);
+                wr32(sprite + 36, 0);
+            }
+        }
+
+        #[test]
+        fn sprite_update_and_oam_match_the_rom() {
+            let Some(_guard) = setup() else { return };
+            let mut failures = Vec::new();
+            for seed in 0..400u32 {
+                let mut next = random_from(seed + 70_000);
+                random_sprite_pool(&mut next);
+                let before = capture_memory();
+                unsafe { update_sprites_and_build_oam() };
+                let ours = capture_memory();
+                restore_memory(&before);
+                crate::thumb::Cpu::call(0x0809_46A0, &[], &mut PlainRomHost);
+                if let Some(difference) = first_difference(&ours, &capture_memory()) {
+                    failures.push(format!("seed {seed}: {difference}"));
+                }
+            }
+            assert!(failures.is_empty(), "{} failures, first: {:#?}", failures.len(), &failures[..failures.len().min(8)]);
         }
 
         #[test]

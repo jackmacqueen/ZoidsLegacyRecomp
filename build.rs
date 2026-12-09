@@ -54,6 +54,7 @@ const DECOMP_M1_SOURCES: &[&str] = &[
     "events/scenes/run_scene_obj_palette_red_pulse_task.c",
     "events/scenes/run_scene_expanding_alpha_pulse_task.c",
     "events/scenes/run_scene_horizontal_streak_emitter_task.c",
+    "graphics/update_sprites_and_build_oam.c",
     "graphics/update_bobbing_projected_sprite.c",
     "graphics/update_half_scale_projected_sprite.c",
     "graphics/wave_scroll_callback.c",
@@ -716,6 +717,7 @@ const DECOMP_M1_SOURCES: &[&str] = &[
     "game/unlock_zoid_data.c",
     // Graphics (pure-C subset; ASM/64-bit-pointer files are in native_overrides.c)
     "graphics/build_checkerboard_scanline_windows.c",
+    "graphics/build_polygon_scanline_windows.c",
     "graphics/build_scanline_window_effects.c",
     "graphics/clear_sprite_pools.c",
     "graphics/clear_transfer_queue.c",

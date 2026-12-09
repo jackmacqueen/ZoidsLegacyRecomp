@@ -326,258 +326,6 @@ void SortActiveSprites(void) {
     }
 }
 
-static u32 oam_shape_size_bits(s16 w, s16 h) {
-    /* Returns ((attr1_size << 14) << 16) | (attr0_shape << 14) */
-    switch (w) {
-    case 8:
-        if (h == 8)  return 0x00000000u;
-        if (h == 16) return 0x00008000u;
-        if (h == 32) return 0x40008000u;
-        break;
-    case 16:
-        if (h == 8)  return 0x00004000u;
-        if (h == 16) return 0x40000000u;
-        if (h == 32) return 0x80008000u;
-        break;
-    case 32:
-        if (h == 8)  return 0x40004000u;
-        if (h == 16) return 0x80004000u;
-        if (h == 32) return 0x80000000u;
-        if (h == 64) return 0xC0008000u;
-        break;
-    case 64:
-        if (h == 32) return 0xC0004000u;
-        if (h == 64) return 0xC0000000u;
-        break;
-    default:
-        break;
-    }
-    return 0x00000000u;
-}
-
-void UpdateSpritesAndBuildOam(void) asm("func_080946A0");
-void UpdateSpritesAndBuildOam(void) {
-    struct NativeSprite *pool = (struct NativeSprite *)GBA_PTR(0x03003FE4u);
-    for (int i = 0; i < 0x80; i++) {
-        if ((pool[i].flags & 1u) && pool[i].update_callback != 0) {
-            CallFunctionR1((uintptr_t)&pool[i], pool[i].update_callback);
-        }
-    }
-
-    SortActiveSprites();
-
-    u32 oam_cursor = 0x0300027Cu;
-    u32 oam_end = 0x0300067Cu;
-    u8 matrix_idx = 0;
-    u32 *active = (u32 *)GBA_PTR(0x03005BE4u);
-    u8 count = *(volatile u8 *)GBA_PTR(0x03005DE4u);
-    s32 *cam = (s32 *)GBA_PTR(0x03000054u);
-    u8 frame_step = *(volatile u8 *)GBA_PTR(0x03000075u);
-
-    for (u8 i = 0; i < count; i++) {
-        struct NativeSprite *s = (struct NativeSprite *)GBA_PTR(active[i]);
-        u32 flags = s->flags;
-        u32 anim_entry = 0;
-        if (s->animation_table >= GBA_EWRAM_BASE) {
-            anim_entry = *(u32 *)GBA_PTR(s->animation_table + (u32)s->animation_id * 4u);
-            if (anim_entry < GBA_EWRAM_BASE) {
-                anim_entry = 0;
-            }
-        }
-        u32 anim_cmd_addr = anim_entry ? (anim_entry + (u32)s->animation_step * 4u) : 0;
-        int stop_flag = 0;
-
-        if ((flags & 0x20000u) == 0 &&
-            (!(flags & 0x200000u) || (*(volatile u32 *)GBA_PTR(0x03000078u) & 0x20u)) &&
-            s->scale != 0 && s->frame_table >= GBA_EWRAM_BASE && anim_cmd_addr >= GBA_EWRAM_BASE) {
-            s16 frame_id = *(s16 *)GBA_PTR(anim_cmd_addr);
-            u32 frame_ptr = (frame_id >= 0) ? *(u32 *)GBA_PTR(s->frame_table + (u32)frame_id * 4u) : 0u;
-            if (frame_ptr < GBA_EWRAM_BASE) {
-                stop_flag = 1;
-                frame_ptr = 0u;
-            }
-            s16 *pieces = frame_ptr ? (s16 *)GBA_PTR(frame_ptr) : NULL;
-            u16 dyn_tile_off = 0;
-
-            while (pieces && pieces[0] != -1 && oam_cursor < oam_end) {
-                s16 pw = pieces[4]; /* +0x08 */
-                s16 ph = pieces[5]; /* +0x0A */
-                s16 psx = pieces[6]; /* +0x0C */
-                s16 psy = pieces[7]; /* +0x0E */
-                u8 attr_byte11 = *((const u8 *)pieces + 0x11);
-
-                s32 px = pieces[2]; /* +0x04 */
-                s32 py = pieces[3]; /* +0x06 */
-
-                int use_affine = (s->rotation != 0) || (s->scale != 0x100) || (psx != 0x100) || (psy != 0x100);
-                s16 box_w = pw;
-                s16 box_h = ph;
-
-                if (use_affine) {
-                    s32 cx = (pw >> 1) + px;
-                    s32 cy = (ph >> 1) + py;
-                    if (s->scale != 0x100) {
-                        cx = (cx * s->scale) >> 8;
-                        cy = (cy * s->scale) >> 8;
-                    }
-                    if (s->rotation == 0) {
-                        px = cx - (pw >> 1);
-                        py = cy - (ph >> 1);
-                    } else {
-                        s32 sv = Sin256(s->rotation);
-                        s32 cv = Cos256(s->rotation);
-                        s32 rx = (cx * cv - cy * sv) >> 8;
-                        s32 ry = (cx * sv + cy * cv) >> 8;
-                        px = rx - (pw >> 1);
-                        py = ry - (ph >> 1);
-                    }
-                    if (flags & 0x80000u) {
-                        px -= (pw >> 1);
-                        py -= (ph >> 1);
-                        box_w = (s16)(pw * 2);
-                        box_h = (s16)(ph * 2);
-                    }
-                } else {
-                    box_w = (s16)(pw * 2);
-                    box_h = (s16)(ph * 2);
-                }
-
-                if (!use_affine) {
-                    if (flags & 0x8000u)  px = -px - pw;
-                    if (flags & 0x10000u) py = -py - ph;
-                } else {
-                    if (flags & 0x8000u)  px = -px - box_w;
-                    if (flags & 0x10000u) py = -py - box_h;
-                }
-
-                s32 screen_x = (s16)px + (s16)s->x + (s16)s->offset_x;
-                s32 screen_y = (s16)py + (s16)s->y + (s16)s->offset_y;
-
-                if (flags & 0x1000u) {
-                    u32 cam_idx = (flags & 0x6000u) >> 13;
-                    screen_x -= (cam[cam_idx * 2] >> 8);
-                    screen_y -= (cam[cam_idx * 2 + 1] >> 8);
-                }
-
-                if (screen_x > -box_w && screen_y > -box_h && screen_x < 240 && screen_y < 160) {
-                    u32 oam01 = (u32)((screen_y & 0xFF) | (flags & 0xC00u)) |
-                                ((u32)attr_byte11 << 8) |
-                                ((u32)(screen_x & 0x1FF) << 16) |
-                                oam_shape_size_bits(pw, ph);
-                    if ((*(volatile u8 *)GBA_PTR(0x03005F70u) & 0x80u) ||
-                        *(volatile u8 *)GBA_PTR(0x02032B9Cu) != 0) {
-                        oam01 |= 0x1000u;
-                    }
-
-                    u32 flip_bits = *((const u8 *)pieces + 2);
-                    flip_bits ^= (flags & 0x18000u) >> 15;
-
-                    if (!use_affine) {
-                        oam01 |= (flip_bits & 3u) << 28;
-                    } else if (matrix_idx < 32) {
-                        s32 sv = Sin256(s->rotation);
-                        s32 cv = Cos256(s->rotation);
-                        s32 sx_f = s->scale * psx;
-                        s32 sy_f = s->scale * psy;
-                        s16 pa = (sx_f != 0) ? (s16)BiosDiv(cv << 16, (flip_bits & 1u) ? -sx_f : sx_f) : 0x100;
-                        s16 pb = (sx_f != 0) ? (s16)BiosDiv((-sv) << 16, (flip_bits & 1u) ? -sx_f : sx_f) : 0;
-                        s16 pc = (sy_f != 0) ? (s16)BiosDiv(sv << 16, (flip_bits & 2u) ? -sy_f : sy_f) : 0;
-                        s16 pd = (sy_f != 0) ? (s16)BiosDiv(cv << 16, (flip_bits & 2u) ? -sy_f : sy_f) : 0x100;
-                        u16 *mat_oam = (u16 *)GBA_PTR(0x0300027Cu + (u32)matrix_idx * 32u);
-                        mat_oam[3]  = (u16)pa;
-                        mat_oam[7]  = (u16)pb;
-                        mat_oam[11] = (u16)pc;
-                        mat_oam[15] = (u16)pd;
-                        oam01 |= ((u32)matrix_idx << 25) | ((flags & 0x80000u) ? 0x300u : 0x100u);
-                        matrix_idx++;
-                    }
-
-                    *(u32 *)GBA_PTR(oam_cursor) = oam01;
-                    u16 attr2;
-                    if ((flags & 0x400000u) == 0) {
-                        attr2 = (u16)((s->tile_offset + (u16)pieces[0]) |
-                                      ((u16)s->palette_bank << 12) |
-                                      ((u16)(flags & 0xC0u) << 4));
-                    } else {
-                        if (s->frame_timer == 0 || (flags & 0x800000u) != 0) {
-                            u32 src_gfx = s->graphics + ((u32)(u16)pieces[0] << 5);
-                            u32 dst_vram = 0x06010000u + ((u32)(s->tile_offset + dyn_tile_off) << 5);
-                            s32 area = (s32)pw * (s32)ph;
-                            if (area < 0) area += 0x3F;
-                            u16 halfwords = (u16)((u32)(area >> 6) << 5);
-                            QueueCopy(src_gfx, dst_vram, halfwords);
-                        }
-                        attr2 = (u16)((s->tile_offset + dyn_tile_off) |
-                                      ((u16)s->palette_bank << 12) |
-                                      ((u16)(flags & 0xC0u) << 4));
-                    }
-                    *(u16 *)GBA_PTR(oam_cursor + 4u) = attr2;
-                    if (flags & 0x100000u) {
-                        oam_cursor += 8u;
-                        if (oam_cursor < oam_end) {
-                            *(u32 *)GBA_PTR(oam_cursor) = oam01 | 0x0800u;
-                            *(u16 *)GBA_PTR(oam_cursor + 4u) = attr2;
-                        }
-                    }
-                    oam_cursor += 8u;
-                } else {
-                    stop_flag = 1;
-                }
-
-                if (flags & 0x400000u) {
-                    s32 area = (s32)pw * (s32)ph;
-                    if (area < 0) area += 0x3F;
-                    dyn_tile_off = (u16)(dyn_tile_off + (u16)(area >> 6));
-                }
-                pieces += 10; /* 20 bytes per frame piece */
-            }
-        } else {
-            stop_flag = 1;
-        }
-
-        if (stop_flag == 0) {
-            s->flags &= ~0x800000u;
-        } else {
-            s->flags |= 0x800000u;
-        }
-
-        if ((s->flags & 8u) == 0 && anim_cmd_addr != 0) {
-            for (u8 step = 0; step < frame_step; step++) {
-                s->frame_timer++;
-                s16 dur = *(s16 *)GBA_PTR(anim_cmd_addr + 2u);
-                if (dur == (s16)s->frame_timer) {
-                    s16 next_frame = *(s16 *)GBA_PTR(anim_cmd_addr + 4u);
-                    if (next_frame != -1) {
-                        s->animation_step++;
-                        s->frame_timer = 0;
-                        anim_cmd_addr += 4u;
-                    } else {
-                        s->flags |= 4u;
-                        u32 mode = s->flags & 0x30u;
-                        if (mode == 0u) {
-                            s->flags &= ~1u;
-                        } else if (mode == 0x20u) {
-                            s->animation_step = 0;
-                            s->frame_timer = 0;
-                            anim_cmd_addr += 4u;
-                        } else if (mode == 0x30u) {
-                            SetSpriteAnimation(s, 0);
-                        } else {
-                            s->frame_timer = 0;
-                            anim_cmd_addr += 4u;
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    while (oam_cursor < oam_end) {
-        *(s32 *)GBA_PTR(oam_cursor) = 0x200;
-        oam_cursor += 8u;
-    }
-}
-
 /* --------------------------------------------------------------------------
  * 7. Scanline Windows & Screen Transitions (portable C)
  * -------------------------------------------------------------------------- */
@@ -755,68 +503,6 @@ void BuildRotatingSplitScanlineWindows(void) {
     }
 }
 
-void BuildPolygonScanlineWindows(void) asm("func_08095864");
-void BuildPolygonScanlineWindows(void) {
-    u8 write_bank = (u8)(1u ^ *(volatile u8 *)GBA_PTR(0x03005F12u));
-    u32 out_base = 0x02000000u + (u32)write_bank * 0x500u;
-    for (u32 i = 0; i < 160; i++) {
-        *(u32 *)GBA_PTR(out_base + i * 8u) = 0xFFFFFFFFu;
-    }
-    u32 stream_addr = *(volatile u32 *)GBA_PTR(0x03005F0Cu);
-    if (stream_addr < GBA_EWRAM_BASE) return;
-    s16 *poly = (s16 *)GBA_PTR(stream_addr);
-    while (poly[0] != 0) {
-        s16 count = poly[0];
-        u8 *scratch = (u8 *)GBA_PTR(0x02000A00u);
-        for (int i = 0; i < 160; i++) {
-            scratch[i * 2] = 0x00;
-            scratch[i * 2 + 1] = 0xFF;
-        }
-        for (int vi = 0; vi < count; vi++) {
-            int ni = (vi + 1 < count) ? (vi + 1) : 0;
-            s32 x0 = poly[1 + vi * 2], y0 = poly[2 + vi * 2];
-            s32 x1 = poly[1 + ni * 2], y1 = poly[2 + ni * 2];
-            s32 dx = x1 - x0, dy = y1 - y0;
-            if (dx == 0 && dy == 0) continue;
-            s32 sx = (dx >= 0) ? 1 : -1; if (dx < 0) dx = -dx;
-            s32 sy = (dy >= 0) ? 1 : -1; if (dy < 0) dy = -dy;
-            s32 x = x0, y = y0, err = 0;
-            if (dx >= dy) {
-                for (s32 s = 0; s < dx; s++) {
-                    if ((u32)y <= 159u) {
-                        s32 cx = (x < 0) ? 0 : (x > 239 ? 239 : x);
-                        if ((u8)cx < scratch[y * 2 + 1]) scratch[y * 2 + 1] = (u8)cx;
-                        if ((u8)cx >= scratch[y * 2]) scratch[y * 2] = (u8)(cx + 1);
-                    }
-                    x += sx;
-                    err += dy;
-                    if (err >= dx) { y += sy; err -= dx; }
-                }
-            } else {
-                for (s32 s = 0; s < dy; s++) {
-                    if ((u32)y <= 159u) {
-                        s32 cx = (x < 0) ? 0 : (x > 239 ? 239 : x);
-                        if ((u8)cx < scratch[y * 2 + 1]) scratch[y * 2 + 1] = (u8)cx;
-                        if ((u8)cx >= scratch[y * 2]) scratch[y * 2] = (u8)(cx + 1);
-                    }
-                    y += sy;
-                    err += dx;
-                    if (err >= dy) { x += sx; err -= dy; }
-                }
-            }
-        }
-        for (int r = 0; r < 160; r++) {
-            u16 val = *(u16 *)(scratch + r * 2);
-            if (val != 0xFF00u && val != 1u && val != 0xEFF0u) {
-                u16 *dst = (u16 *)GBA_PTR(out_base + (u32)r * 8u);
-                if (dst[0] == 0xFFFFu) dst[0] = val;
-                else if (dst[1] == 0xFFFFu) dst[1] = val;
-            }
-        }
-        poly += 1 + count * 2;
-    }
-}
-
 void UpdateDisplayWindowRegisters(u8 full_update) asm("func_08096080");
 void UpdateDisplayWindowRegisters(u8 full_update) {
     u8 old_state = *(volatile u8 *)GBA_PTR(0x03005EF7u);
@@ -888,7 +574,7 @@ finish:
         *(volatile u16 *)GBA_PTR(0x04000048u) = *(volatile u16 *)GBA_PTR(0x03005EF8u);
         u16 outside = *(volatile u16 *)GBA_PTR(0x0400004Au);
         *(volatile u16 *)GBA_PTR(0x0400004Au) =
-            (u16)((outside & 0xFF00u) | (*(volatile u16 *)GBA_PTR(0x03005EFAu) & 0xFFu));
+            (u16)((outside & 0xFF00u) | *(volatile u16 *)GBA_PTR(0x03005EFAu));
     }
 }
 
@@ -934,16 +620,17 @@ void BuildScreenTransitionFrame(void) {
             for (int ch = 0; ch < 3; ch++) {
                 u8 inc = cstate[ch * 4 + 0];
                 u8 dec = cstate[ch * 4 + 1];
-                u8 frac = (u8)(cstate[ch * 4 + 2] + inc);
+                u8 frac = cstate[ch * 4 + 2];
                 u8 val = cstate[ch * 4 + 3];
                 while (frac >= duration) {
                     val = dec ? (u8)(val - 1) : (u8)(val + 1);
                     frac = (u8)(frac - duration);
                 }
+                frac = (u8)(frac + inc);
                 cstate[ch * 4 + 2] = frac;
                 cstate[ch * 4 + 3] = val;
             }
-            pal[i] = (u16)((cstate[3] & 0x1Fu) | ((cstate[7] & 0x1Fu) << 5) | ((cstate[11] & 0x1Fu) << 10));
+            pal[i] = (u16)(cstate[3] | ((u32)cstate[7] << 5) | ((u32)cstate[11] << 10));
         }
     }
 
@@ -1001,6 +688,7 @@ void BuildScreenTransitionFrame(void) {
         s32 fy = ((*(volatile s16 *)GBA_PTR(0x03005F76u) - 0x50) * (s32)progress);
         if (fy < 0) fy += 0x1F;
         s32 sz = ((0x20 - (s32)progress) * 15) << 3;
+        if (sz < 0) sz += 0x1F;
         BuildRotatedWindowSquare((s16)((fx >> 5) + 0x78), (s16)((fy >> 5) + 0x50), sz >> 5);
         if (progress == duration) {
             *(volatile s16 *)GBA_PTR(0x03000052u) = 0x10;
