@@ -8233,6 +8233,9 @@ mod tests {
             wr8(BATTLE_STATE + 0x27A4, side as u8);
             wr8(BATTLE_STATE + 0x27A5, slot as u8);
             wr32(BATTLE_STATE + 0x27A8, unit_addr(side, slot));
+            wr32(BATTLE_STATE + 0x27AC, unit_addr(side, slot) + 0x70); // its pilot
+            wr32(BATTLE_STATE + 0x27B0, unit_addr(side, slot) + 0xB0); // and its auxiliary pilot
+            wr32(BATTLE_STATE + 0x27AC, unit_addr(side, slot) + 0x70); // and its pilot
             wr8(SCENE_SIDE, side as u8);
             wr8(SCENE_SIDE + 1, slot as u8);
             wr32(SCENE_ACTING_UNIT, unit_addr(side, slot));
@@ -9623,6 +9626,22 @@ mod tests {
         }
 
         unsafe extern "C" {
+            #[link_name = "func_08092E74"]
+            fn audio_play_or_continue(song: i32);
+            #[link_name = "func_08092E94"]
+            fn audio_start_player(player: i32, song: i32);
+            #[link_name = "func_08092EA0"]
+            fn audio_stop_song(song: i32);
+            #[link_name = "func_08092EB0"]
+            fn audio_song_player_stopped(song: i32) -> i32;
+            #[link_name = "func_08092ECC"]
+            fn audio_music_player_stopped(player: i32) -> i32;
+            #[link_name = "func_08092EE8"]
+            fn audio_set_volume(volume: i32);
+            #[link_name = "func_08092F0C"]
+            fn audio_fade_out(speed: i32);
+            #[link_name = "func_08092F30"]
+            fn audio_play_and_wait(song: i32);
             #[link_name = "func_080ECD34"]
             fn bios_lz77_to_vram(source: usize, destination: usize);
             #[link_name = "func_080ECD28"]
@@ -9639,6 +9658,15 @@ mod tests {
             fn call(&mut self, address: u32, args: [u32; 4]) -> Option<u32> {
                 match address {
                     0x0809_2E84 => unsafe { play_song_for_rom(args[0]) },
+                    // the sound engine is not run: both sides use the host's stand-ins
+                    0x0809_2E74 => unsafe { audio_play_or_continue(args[0] as i32) },
+                    0x0809_2E94 => unsafe { audio_start_player(args[0] as i32, args[1] as i32) },
+                    0x0809_2EA0 => unsafe { audio_stop_song(args[0] as i32) },
+                    0x0809_2EB0 => return Some(unsafe { audio_song_player_stopped(args[0] as i32) } as u32),
+                    0x0809_2ECC => return Some(unsafe { audio_music_player_stopped(args[0] as i32) } as u32),
+                    0x0809_2EE8 => unsafe { audio_set_volume(args[0] as i32) },
+                    0x0809_2F0C => unsafe { audio_fade_out(args[0] as i32) },
+                    0x0809_2F30 => unsafe { audio_play_and_wait(args[0] as i32) },
                     0x0809_46A0 => unsafe { update_sprites_and_build_oam() },
                     0x0809_4578 => unsafe { sort_active_sprites() },
                     // BIOS maths is a software interrupt: both sides use the host's.
@@ -9683,6 +9711,26 @@ mod tests {
                 at += size;
             }
         }
+        /// The differing stretches of two memory images, merged when close together.
+        fn difference_ranges(a: &[u8], b: &[u8]) -> String {
+            let mut ranges: Vec<(u32, u32)> = Vec::new();
+            let mut at = 0;
+            for (base, size) in COMPARED_MEMORY {
+                for i in 0..size {
+                    if a[at + i] != b[at + i] {
+                        let address = base + i as u32;
+                        match ranges.last_mut() {
+                            Some(last) if address - last.1 < 16 => last.1 = address,
+                            _ => ranges.push((address, address)),
+                        }
+                    }
+                }
+                at += size;
+            }
+            let shown: Vec<String> = ranges.iter().take(12).map(|(from, to)| format!("{from:#x}..{to:#x}")).collect();
+            format!("{} stretches: {}", ranges.len(), shown.join(" "))
+        }
+
         fn first_difference(a: &[u8], b: &[u8]) -> Option<String> {
             if a == b {
                 return None;
@@ -10740,11 +10788,12 @@ mod tests {
                 SNAPSHOT_AT.store(usize::MAX, std::sync::atomic::Ordering::Relaxed);
                 script(&[]);
                 if let (Some(a), Some(b)) = (&images[0], &images[1]) {
-                    at_wait = first_difference(a, b);
+                    at_wait = first_difference(a, b).map(|first| format!("{first}; {}", difference_ranges(a, b)));
                 }
             }
             restore_memory(&ends[0]);
-            Some(format!("{what}: first differing wait {first:?} of {}/{}, there {at_wait:?}, end {difference:?}", traces[0].len(), traces[1].len()))
+            let songs = first.map(|wait| (traces[0][wait].1, traces[1][wait].1));
+            Some(format!("{what}: first differing wait {first:?} of {}/{}, there {at_wait:?}, songs there {songs:x?}, end {difference:?}", traces[0].len(), traces[1].len()))
         }
 
         fn compare_command(rom_address: u32, c: EventCommand, bytes: &[u8], what: &str) -> Option<String> {
@@ -11095,11 +11144,13 @@ mod tests {
                 #[link_name = "func_08094174"]
                 pub fn read_save_4();
                 pub fn native_test_run_for_yields(task: unsafe extern "C" fn(), yields: u32);
+                #[link_name = "func_080ED17C"]
+                pub fn wait(updates: i32);
             }
         }
 
         /// ModeHost, with the hardware and audio entry points the host replaces.
-        struct TitleHost(extern "C" fn(), u32);
+        struct TitleHost(extern "C" fn(), u32, bool);
         impl TitleHost {
             fn replaced(address: u32, args: [u32; 4]) -> Option<u32> {
                 use title_screen::*;
@@ -11118,11 +11169,19 @@ mod tests {
         }
         impl crate::thumb::Host for TitleHost {
             fn call(&mut self, address: u32, args: [u32; 4]) -> Option<u32> {
+                if address == 0x080E_D17C && (self.1 != 0 || self.2) {
+                    return self.call_with_stack(address, args, 0);
+                }
                 Self::replaced(address, args).or_else(|| ModeHost(self.0).call(address, args))
             }
             fn call_with_stack(&mut self, address: u32, args: [u32; 4], sp: u32) -> Option<u32> {
-                if address == 0x080E_D17C && self.1 != 0 {
+                if address == 0x080E_D17C && (self.1 != 0 || self.2) {
                     // an endless task: stop it where the C run was stopped
+                    if self.2 {
+                        // a wait like the host's own: the update runs, and the run ends after the budget
+                        unsafe { title_screen::wait(1) };
+                        return Some(0);
+                    }
                     (self.0)();
                     self.1 -= 1;
                     if self.1 == 0 {
@@ -11209,7 +11268,7 @@ mod tests {
                     for word in 1..=64 {
                         wr32(crate::thumb::STACK_TOP - word * 4, 0);
                     }
-                    crate::thumb::Cpu::call(0x0809_BB74, &[], &mut TitleHost(title_update, 0));
+                    crate::thumb::Cpu::call(0x0809_BB74, &[], &mut TitleHost(title_update, 0, false));
                 };
                 failures.extend(compare_runs(title_update, &run, &rom, name));
                 eprintln!("{name}: {} waits, mode {}", WAITS_SEEN.load(std::sync::atomic::Ordering::Relaxed), rd32(0x0202_1690) as i32);
@@ -11251,7 +11310,7 @@ mod tests {
                 wr16(0x0300_0052, if next(2) == 0 { 16 } else { 3 });
                 let run = || unsafe { title_screen::skip_task() };
                 let rom = || {
-                    crate::thumb::Cpu::call(0x0809_B51C, &[], &mut TitleHost(title_update, 0));
+                    crate::thumb::Cpu::call(0x0809_B51C, &[], &mut TitleHost(title_update, 0, false));
                 };
                 // without a START press the task runs until the script ends
                 LEAVE_AT.store(usize::MAX, std::sync::atomic::Ordering::Relaxed);
@@ -11289,7 +11348,7 @@ mod tests {
             let run = || unsafe { title_screen::native_test_run_for_yields(title_screen::particle_emitter, WAITS) };
             let rom = || {
                 let result = std::panic::catch_unwind(|| {
-                    crate::thumb::Cpu::call(0x0809_B9E4, &[], &mut TitleHost(particle_update_step, WAITS));
+                    crate::thumb::Cpu::call(0x0809_B9E4, &[], &mut TitleHost(particle_update_step, WAITS, false));
                 });
                 assert!(result.is_err_and(|e| e.downcast_ref::<&str>() == Some(&"enough waits")));
             };
@@ -11311,7 +11370,7 @@ mod tests {
                 };
                 let rom = || {
                     for _ in 0..8 {
-                        crate::thumb::Cpu::call(0x0809_B970, &[sprite, 0, 0], &mut TitleHost(quiet_update, 0));
+                        crate::thumb::Cpu::call(0x0809_B970, &[sprite, 0, 0], &mut TitleHost(quiet_update, 0, false));
                     }
                 };
                 let failure = compare_runs(quiet_update, &run, &rom, &format!("particle {case}"));
@@ -11347,7 +11406,7 @@ mod tests {
                 }
                 let run = || unsafe { title_screen::battle_window_display(begin) };
                 let rom = || {
-                    crate::thumb::Cpu::call(0x080D_2050, &[begin as u32], &mut TitleHost(quiet_update, 0));
+                    crate::thumb::Cpu::call(0x080D_2050, &[begin as u32], &mut TitleHost(quiet_update, 0, false));
                 };
                 let failure = compare_runs(quiet_update, &run, &rom, &format!("case {case} begin {begin:#x}"));
                 assert!(failure.is_none(), "{failure:?}");
@@ -11701,7 +11760,7 @@ mod tests {
             let run = || unsafe { title_screen::native_test_run_for_yields(task, waits) };
             let rom = || {
                 let result = std::panic::catch_unwind(|| {
-                    crate::thumb::Cpu::call(rom_address, &[], &mut TitleHost(task_update, waits));
+                    crate::thumb::Cpu::call(rom_address, &[], &mut TitleHost(task_update, waits, false));
                 });
                 assert!(result.is_err_and(|e| e.downcast_ref::<&str>() == Some(&"enough waits")));
             };
@@ -11783,7 +11842,7 @@ mod tests {
                 };
                 let rom = || {
                     for _ in 0..3 {
-                        crate::thumb::Cpu::call(rom_address, &[SPRITE], &mut TitleHost(quiet_update, 0));
+                        crate::thumb::Cpu::call(rom_address, &[SPRITE], &mut TitleHost(quiet_update, 0, false));
                     }
                 };
                 failures.extend(compare_runs(quiet_update, &run, &rom, &format!("case {case}")));
@@ -12682,7 +12741,7 @@ mod tests {
                 wr8(0x0300_5DE8 + i, 0); // the copies the frame would have made
             }
             let n = UPDATE_TRACE.lock().unwrap().len();
-            assert!(n < 3000, "the menu never closes");
+            assert!(n < 3000, "the menu never closes (rom side {}, phase {:#x})", ROM_SIDE.load(std::sync::atomic::Ordering::Relaxed), rd32(0x0203_0558));
             let keys = MENU_KEY_SCRIPT.lock().unwrap();
             let at = |n: usize| match keys.get(n) {
                 Some(&k) => k,
@@ -14225,6 +14284,215 @@ mod tests {
                     crate::thumb::Cpu::call(address, &[], &mut ChallengeHost);
                 };
                 failures.extend(compare_runs(database_update, &c, &rom, &format!("case {case} at {address:#x} state {:#x}", rd16(0x0203_2E76))));
+                assert!(failures.len() < 4, "{failures:#?}");
+            }
+            assert!(failures.is_empty(), "{failures:#?}");
+        }
+
+        mod battle_mode {
+            unsafe extern "C" {
+                #[link_name = "func_080BBA04"]
+                pub fn run();
+                pub fn native_test_run_for_yields(task: unsafe extern "C" fn(), yields: u32);
+            }
+        }
+
+        static LEAD_IN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        /// A battle frame: the menu update plus the camera and sprite groups the main loop runs.
+        extern "C" fn battle_update() {
+            unsafe { update_sprite_groups() };
+            database_update();
+            let n = UPDATE_TRACE.lock().unwrap().len();
+            wr8(0x0203_2F62, (n % 13 == 5) as u8); // the camera arrives now and then
+            if LEAD_IN.load(std::sync::atomic::Ordering::Relaxed) && rd32(0x0203_0558) == 0x50 {
+                // the menu is up: stop pressing
+                *MENU_KEY_SCRIPT.lock().unwrap() = vec![0; 4000];
+            }
+        }
+
+        /// The ROM's RunBattle, run the way the C one is: stopped at its `waits`th wait.
+        unsafe extern "C" fn rom_battle() {
+            // the ROM's stack starts empty, not with what an earlier run left in it
+            for address in crate::thumb::STACK_BOTTOM..crate::thumb::STACK_TOP {
+                wr8(address, 0);
+            }
+            crate::thumb::Cpu::call(0x080B_BA04, &[], &mut TitleHost(battle_update, 0, true));
+        }
+
+        /// Runs RunBattle for `waits` waits on both sides from the current memory.
+        fn compare_battle(waits: u32, what: &str) -> Option<String> {
+            let run = || unsafe { battle_mode::native_test_run_for_yields(battle_mode::run, waits) };
+            let rom = || unsafe { battle_mode::native_test_run_for_yields(rom_battle, waits) };
+            compare_runs(battle_update, &run, &rom, what)
+        }
+
+        /// A party and an encounter, with the battle about to start.
+        fn stage_battle_start(next: &mut impl FnMut(u32) -> u32) {
+            stage_pause(next);
+            // no sprites of an earlier screen
+            unsafe { battle_start::clear_sprite_pools() };
+            for offset in 0..0x70 {
+                wr8(0x0203_2E8C + offset, 0);
+            }
+            wr32(0x0202_1690, 9);
+            wr32(0x0203_0558, 0); // the first phase
+            wr8(0x0203_0664, 2); // a started battle
+            for i in 0..8 {
+                wr8(0x0203_055C + i, 0);
+            }
+            // the field transport: any other model leaves a stack slot unset in the ROM
+            wr8(0x0202_ECF6, 0x69 + next(4) as u8);
+            wr8(0x0203_0561, [0, 0, 2, 0xA][next(4) as usize]); // the kind of battle
+            // where a defeated party wakes up
+            // (some maps with a respawn point of their own, and the ones next to them)
+            wr16(0x0202_ECF4, if next(2) == 0 { [0x39, 0x3A, 0x40, 0x41][next(4) as usize] } else { 0x30 + next(0x20) as u16 });
+            wr16(0x0202_ECF4 + 0x22, next(0x180) as u16);
+            wr16(0x0202_ECF4 + 0x24, next(0x180) as u16);
+            wr8(0x0203_055F, next(3) as u8); // area
+            wr8(0x0203_0560, next(4) as u8); // encounter
+        }
+
+        mod battle_start {
+            unsafe extern "C" {
+                #[link_name = "func_08094330"]
+                pub fn clear_sprite_pools();
+                #[link_name = "func_080C030C"]
+                pub fn build_turn_order(updated: i32);
+                #[link_name = "func_080BE600"]
+                pub fn reset_effects();
+                #[link_name = "func_080E9128"]
+                pub fn player_units();
+                #[link_name = "func_080E94A0"]
+                pub fn enemy_units(area: u8, encounter: u8);
+            }
+        }
+
+        #[test]
+        fn battle_units_start_like_the_rom() {
+            let Some(_guard) = setup() else { return };
+            let mut failures = Vec::new();
+            for case in 0..60u32 {
+                let mut next = random_from(9500 + case);
+                stage_menus(case);
+                stage_battle_start(&mut next);
+                let (area, encounter) = (next(3) as u8, next(4) as u8);
+                let c = || unsafe {
+                    battle_start::reset_effects();
+                    battle_start::player_units();
+                    battle_start::enemy_units(area, encounter);
+                };
+                let rom = || {
+                    crate::thumb::Cpu::call(0x080B_E600, &[], &mut DatabaseHost);
+                    crate::thumb::Cpu::call(0x080E_9128, &[], &mut DatabaseHost);
+                    crate::thumb::Cpu::call(0x080E_94A0, &[u32::from(area), u32::from(encounter)], &mut DatabaseHost);
+                };
+                failures.extend(compare_runs(database_update, &c, &rom, &format!("case {case}")));
+                assert!(failures.len() < 4, "{failures:#?}");
+            }
+            assert!(failures.is_empty(), "{failures:#?}");
+        }
+
+        /// Plays the battle's start from the current memory (the enemy announcements are
+        /// clicked through) until the main menu shows. False if it did not get there.
+        fn play_to_main_menu() -> bool {
+            *MENU_KEY_SCRIPT.lock().unwrap() = [1u16, 0].repeat(200);
+            UPDATE_TRACE.lock().unwrap().clear();
+            LEAD_IN.store(true, std::sync::atomic::Ordering::Relaxed);
+            unsafe {
+                reward_ui::native_test_set_yield_hook(Some(battle_update));
+                battle_mode::native_test_run_for_yields(battle_mode::run, 300);
+                reward_ui::native_test_set_yield_hook(None);
+            }
+            LEAD_IN.store(false, std::sync::atomic::Ordering::Relaxed);
+            UPDATE_TRACE.lock().unwrap().clear();
+            rd32(0x0203_0558) == 0x50
+        }
+
+        /// Jumps into a phase of the battle: a unit that acts, a command, its argument, and
+        /// now and then one side already destroyed.
+        fn jump_to_phase(phase: u32, seed: u32) {
+            let mut next = random_from(seed);
+            // the enemy has six places; an encounter that is not one of the game's may fill more
+            for offset in 0..0x270 * 2 {
+                wr8(unit_addr(1, 6) + offset, 0);
+            }
+            wr32(0x0203_0558, phase);
+            // a round has been prepared: the order the units act in
+            unsafe { battle_start::build_turn_order(0) };
+            // now and then a whole front row is gone, and the rear row comes forward
+            let row = next(2);
+            let rear_there = (3..6).any(|place| rd8(unit_addr(row, place)) != 0 && rd16(unit_addr(row, place) + 4) & 8 == 0);
+            if next(4) == 0 && rear_there {
+                for place in 0..3 {
+                    wr16(unit_addr(row, place) + 4, rd16(unit_addr(row, place) + 4) | 8);
+                }
+            }
+            // the unit that acts is one that is there
+            let (side, mut slot) = (next(2), next(6));
+            for _ in 0..6 {
+                if rd8(unit_addr(side, slot)) != 0 && rd16(unit_addr(side, slot) + 4) & 8 == 0 {
+                    break;
+                }
+                slot = (slot + 1) % 6;
+            }
+            // what a form change leaves in the rear equipment places
+            for place in 3..8 {
+                wr32(unit_addr(side, slot) + 0x50 + place * 4, next(0x40) | next(0x40) << 16);
+            }
+            wr8(0x0203_2E89, side as u8);
+            wr8(0x0203_2E88, next(3) as u8);
+            wr8(BATTLE_STATE + 0x27A4, side as u8);
+            wr8(BATTLE_STATE + 0x27A5, slot as u8);
+            wr32(BATTLE_STATE + 0x27A8, unit_addr(side, slot));
+            wr32(BATTLE_STATE + 0x27AC, unit_addr(side, slot) + 0x70); // its pilot
+            wr32(BATTLE_STATE + 0x27B0, unit_addr(side, slot) + 0xB0); // and its auxiliary pilot
+            // each side's command: nothing or running away (anything else
+            // would leave the resolving phase spinning without waiting)
+            for side in 0..2 {
+                // (a deck command needs the data its selection screen prepares)
+                wr8(BATTLE_STATE + 0xA07C + side * 4, next(2) as u8 * 2);
+                // an item or a deck command, and (for an item) the unit it goes to
+                let argument = if phase == 0x3300 { 1 + next(8) } else { next(51) };
+                wr8(BATTLE_STATE + 0xA07D + side * 4, argument as u8);
+                wr8(BATTLE_STATE + 0xA07E + side * 4, next(6) as u8);
+            }
+            // a form change turns into a Zoid that has the unit's graphics
+            wr8(BATTLE_STATE + 0x270E, rd8(unit_addr(side, slot)));
+            // (the phases that look for a unit to act would search for ever without any)
+            let destroyed = next(3);
+            if destroyed != 0 && [0x1400, 0x1500, 0x4000, 0x5000, 0x6000, 0x7000, 0x9000].contains(&phase) {
+                for slot in 0..6 {
+                    wr16(unit_addr(destroyed - 1, slot) + 6, 0);
+                }
+            }
+        }
+
+        /// Phases a battle can be in, without the start-up and the link ones.
+        const FORCE_LIST: [u32; 41] = [
+            0x100, 0x200, 0x1000, 0x1010, 0x1020, 0x1030, 0x1100, 0x1200, 0x1210, 0x1300, 0x1310, 0x1320, 0x1330, 0x1340,
+            0x1350, 0x1400, 0x1500, 0x2000, 0x2010, 0x2020, 0x2030, 0x2040, 0x2100, 0x2200, 0x2300, 0x2400, 0x3000,
+            0x3010, 0x3100, 0x3200, 0x3300, 0x3400, 0x3500, 0x3600, 0x4000, 0x5000, 0x6000, 0x7000, 0x9000, 0x6000, 0x6000,
+        ];
+
+        #[test]
+        fn battle_mode_matches_the_rom() {
+            let Some(_guard) = setup() else { return };
+            let mut failures = Vec::new();
+            // every case starts from the same memory, so a failure repeats on its own
+            let pristine = capture_memory();
+            for case in 0..240u32 {
+                restore_memory(&pristine);
+                let mut next = random_from(9000 + case);
+                stage_menus(case);
+                stage_battle_start(&mut next);
+                random_keys(&mut next);
+                // the first cases play from the start; the others jump into each phase
+                if case >= 12 {
+                    assert!(play_to_main_menu(), "case {case}: the battle never reached its main menu");
+                    jump_to_phase(FORCE_LIST[(case as usize - 12) % FORCE_LIST.len()], 9900 + case);
+                    random_keys(&mut next);
+                }
+                failures.extend(compare_battle(1500, &format!("case {case}")));
                 assert!(failures.len() < 4, "{failures:#?}");
             }
             assert!(failures.is_empty(), "{failures:#?}");
