@@ -14791,20 +14791,9 @@ mod tests {
             }
         }
 
-        /// SoundMain without the mixer, from the ROM's own routines.
+        /// The ROM's SoundMain: the players, the PSG voices and the mixer.
         fn rom_sound_main() {
-            let sound = rd32(0x0300_7FF0);
-            if rd32(sound) != 0x6873_6D53 {
-                return;
-            }
-            wr32(sound, 0x6873_6D54);
-            if rd32(sound + 32) != 0 {
-                crate::thumb::Cpu::call(0x080E_B0C0, &[rd32(sound + 36)], &mut AudioHost);
-            }
-            if rd32(sound + 40) == 0x080E_C241 {
-                crate::thumb::Cpu::call(0x080E_C240, &[sound], &mut AudioHost);
-            }
-            wr32(sound, 0x6873_6D53);
+            crate::thumb::Cpu::call(0x080E_AAA4, &[], &mut AudioHost);
         }
 
         /// The ROM's initialisation, without the waits for a scanline (the host never gets there).
@@ -14863,11 +14852,12 @@ mod tests {
             let songs = valid_songs();
             assert!(songs.len() > 40, "{} songs", songs.len());
             let mut failures = Vec::new();
+            let (mut mixed_bytes, mut looped, mut interpolated, mut phases) = (0usize, 0usize, 0usize, [0usize; 0x58]);
             for case in 0..60u32 {
                 restore_audio_state(&ready);
                 let mut next = random_from(13_000 + case);
                 let song = songs[if case < 40 { (case as usize * songs.len()) / 40 } else { next(songs.len() as u32) as usize }] as i32;
-                let frames = 200 + next(500);
+                let frames = 60 + next(300);
                 // what is done to the song, and when
                 let action = next(7);
                 let other = songs[next(songs.len() as u32) as usize] as i32;
@@ -14944,10 +14934,114 @@ mod tests {
                         break;
                     }
                     state = c;
+                    // what the mix did: sound in the buffer, and the phase of each channel
+                    mixed_bytes += (0..0x630u32).filter(|&i| rd8(0x0300_6B30 + 0x350 + i) != 0).count();
+                    for channel in 0..12u32 {
+                        let at = 0x0300_6B30 + 0x50 + channel * 0x40;
+                        phases[(rd8(at) & 0x57) as usize % 0x58] += 1;
+                        if rd8(at) & 0x10 != 0 { looped += 1 }
+                        if rd8(at) != 0 && rd8(at + 1) & 8 == 0 { interpolated += 1 }
+                    }
                 }
             }
+            eprintln!("mixed {mixed_bytes} bytes; channel phases {:?}; looping {looped}, interpolating {interpolated}", phases.iter().enumerate().filter(|(_, &n)| n > 0).collect::<Vec<_>>());
+            assert!(mixed_bytes > 100_000 && looped > 1000 && interpolated > 1000, "the songs barely mix");
             restore_audio_state(&start);
             assert!(failures.is_empty(), "{failures:#?}");
+        }
+
+        /// Direct-sound samples the songs use: ROM wave headers with a plausible size and loop.
+        fn ripe_waves() -> Vec<u32> {
+            let mut waves = Vec::new();
+            for song in valid_songs() {
+                let header = rd32(0x086A_46C4 + song * 8);
+                let tones = rd32(header + 4);
+                for tone in 0..128u32 {
+                    let entry = tones + tone * 12;
+                    if rd8(entry) & !8 != 0 {
+                        continue;
+                    }
+                    let wave = rd32(entry + 4);
+                    if wave >> 24 != 8 || wave % 4 != 0 {
+                        continue;
+                    }
+                    let (start, size) = (rd32(wave + 8), rd32(wave + 12));
+                    if (1..0x40000).contains(&size) && start <= size && !waves.contains(&wave) {
+                        waves.push(wave);
+                    }
+                }
+            }
+            waves
+        }
+
+        #[test]
+        fn the_mixer_matches_the_rom_on_any_channel_state() {
+            let Some(_guard) = setup() else { return };
+            unsafe { audio_engine::native_test_set_silent_audio(0) };
+            let start = audio_state();
+            unsafe { audio_engine::initialize_audio() };
+            let ready = audio_state();
+            let waves = ripe_waves();
+            assert!(waves.len() > 20, "{} waves", waves.len());
+            const SOUND: u32 = 0x0300_6B30;
+            let mut failures = Vec::new();
+            let (mut ended, mut looped_back, mut fixed) = (0, 0, 0);
+            for case in 0..400u32 {
+                restore_audio_state(&ready);
+                let mut next = random_from(14_000 + case);
+                wr8(SOUND + 5, if next(3) == 0 { 0 } else { next(256) as u8 }); // reverb
+                wr8(SOUND + 7, next(16) as u8); // master volume
+                wr8(SOUND + 6, [1, 4, 12, 12][next(4) as usize]); // channels in use
+                let period = rd8(SOUND + 11) as u32;
+                let spf = rd32(SOUND + 16);
+                for channel in 0..12u32 {
+                    let at = SOUND + 0x50 + channel * 0x40;
+                    let wave = waves[next(waves.len() as u32) as usize];
+                    let size = rd32(wave + 12);
+                    let flags = [0u32, 0x80, 0xC0, 0x03, 0x02, 0x01, 0x43, 0x42, 0x41, 0x04, 0x05, 0x13, 0x12, 0x11, 0x93, 0x44, 0x40, 0x07][next(18) as usize] as u8;
+                    wr8(at, flags);
+                    wr8(at + 1, [0u8, 8, 0, 8, 0x10][next(5) as usize]);
+                    for field in [2, 3, 4, 5, 6, 7, 9, 12] {
+                        wr8(at + field, [0u8, 1, 2, next(256) as u8, next(256) as u8, 255][next(6) as usize]);
+                    }
+                    wr8(at + 13, next(6) as u8);
+                    // runs out of samples soon, or has plenty
+                    let count = [1u32, 2, 3, 4, 5, 9, spf, spf + 3, size][next(9) as usize].min(size);
+                    wr32(at + 24, count);
+                    wr32(at + 28, next(0x80_0000));
+                    wr32(at + 32, [0u32, 0x100, 0x2000, 0x8000, 0x40000, next(0x20_0000)][next(6) as usize]);
+                    wr32(at + 36, wave);
+                    wr32(at + 40, wave + 16 + if size > 8 { next(size - count.min(size - 1)) } else { 0 });
+                }
+                wr8(SOUND + 4, 1 + next(period + 1) as u8); // where in the buffer this frame goes
+                if next(4) == 0 {
+                    wr8(SOUND + 12, 1 + next(30) as u8); // a limit on the time spent mixing
+                    wr16(0x0400_0006, next(228) as u16);
+                }
+                // the mixer adds into what is there
+                for byte in 0..0x630u32 {
+                    wr8(SOUND + 0x350 + byte, next(256) as u8);
+                }
+                let before = engine_image();
+                unsafe { audio_engine::sound_main() };
+                let c = engine_image();
+                restore_engine_image(&before);
+                clear_interpreter_stack();
+                rom_sound_main();
+                let rom = engine_image();
+                if let Some(d) = engine_difference(&c, &rom) {
+                    failures.push(format!("case {case}: {d}"));
+                }
+                for channel in 0..12u32 {
+                    let at = SOUND + 0x50 + channel * 0x40;
+                    ended += (rd8(at) == 0) as u32;
+                    looped_back += (rd8(at) & 0x10 != 0) as u32;
+                    fixed += (rd8(at + 1) & 8 != 0 && rd8(at) != 0) as u32;
+                }
+            }
+            eprintln!("channels ended {ended}, looping {looped_back}, fixed {fixed}");
+            restore_audio_state(&start);
+            assert!(failures.is_empty(), "{:#?}", &failures[..failures.len().min(8)]);
         }
 
         #[test]

@@ -1,3 +1,4 @@
+mod audio;
 mod ffi;
 mod ppu;
 #[cfg(test)]
@@ -519,6 +520,12 @@ fn main() {
             ffi::palette()[0]
         );
         return;
+    }
+
+    // sound goes to the default output device, if there is one
+    let _audio = audio::start();
+    if _audio.is_none() {
+        eprintln!("[audio] no output device: running without sound");
     }
 
     let event_loop = EventLoop::new().expect("Failed to create event loop");

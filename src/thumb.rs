@@ -23,6 +23,9 @@ fn open_bus(address: u32, size: u32) -> u32 {
     if size == 4 { value } else { value & ((1 << (size * 8)) - 1) }
 }
 
+/// The ARM routine the game copies into IWRAM and runs there.
+const MIXER_COPY: u32 = 0x0300_7758;
+
 const STEP_LIMIT: u32 = 2_000_000_000;
 
 /// What the host provides in place of interpreted code.
@@ -38,6 +41,8 @@ pub trait Host {
 }
 
 pub struct Cpu {
+    /// Thumb or ARM state (the sound mixer switches between them).
+    thumb: bool,
     r: [u32; 16],
     n: bool,
     z: bool,
@@ -213,7 +218,7 @@ impl Cpu {
 
     /// `call` with its own stack, for running ROM code from inside a host hook.
     pub fn call_on_stack(stack_top: u32, address: u32, args: &[u32], host: &mut dyn Host) -> u32 {
-        let mut cpu = Cpu { r: [0; 16], n: false, z: false, c: false, v: false };
+        let mut cpu = Cpu { thumb: true, r: [0; 16], n: false, z: false, c: false, v: false };
         let stacked = args.len().saturating_sub(4) as u32;
         let sp = (stack_top - stacked * 4) & !7;
         for (i, &a) in args.iter().enumerate() {
@@ -255,12 +260,219 @@ impl Cpu {
         self.r[15] = target;
     }
 
+
+    /// The value of a register as an ARM instruction reads it (r15 is the address plus eight).
+    fn arm_reg(&self, n: u32, pc: u32) -> u32 {
+        if n == 15 { pc + 8 } else { self.r[n as usize] }
+    }
+
+    /// The shifter: `value` shifted by `kind` (0 lsl, 1 lsr, 2 asr, 3 ror), with the carry out.
+    fn arm_shift(&self, kind: u32, value: u32, amount: u32, immediate: bool) -> (u32, bool) {
+        let mut amount = amount;
+        if immediate && amount == 0 {
+            match kind {
+                0 => return (value, self.c),
+                1 | 2 => amount = 32,
+                _ => return ((value >> 1) | ((self.c as u32) << 31), value & 1 != 0),
+            }
+        }
+        if !immediate && amount == 0 {
+            return (value, self.c);
+        }
+        match kind {
+            0 => match amount {
+                1..=31 => (value << amount, (value >> (32 - amount)) & 1 != 0),
+                32 => (0, value & 1 != 0),
+                _ => (0, false),
+            },
+            1 => match amount {
+                1..=31 => (value >> amount, (value >> (amount - 1)) & 1 != 0),
+                32 => (0, value >> 31 != 0),
+                _ => (0, false),
+            },
+            2 => match amount {
+                1..=31 => (((value as i32) >> amount) as u32, (value >> (amount - 1)) & 1 != 0),
+                _ => (((value as i32) >> 31) as u32, value >> 31 != 0),
+            },
+            _ => {
+                let r = amount & 31;
+                if r == 0 { (value, value >> 31 != 0) } else { (value.rotate_right(r), (value >> (r - 1)) & 1 != 0) }
+            }
+        }
+    }
+
+    /// One ARM instruction: the data processing, multiply, load, store, block transfer and
+    /// branch forms the sound mixer uses.
+    fn arm_step(&mut self, pc: u32) {
+        let op = read32(pc);
+        self.r[15] = pc + 4;
+        let cond = op >> 28;
+        let pass = match cond {
+            14 => true,
+            15 => panic!("thumb: ARM condition 15 at {pc:#x}"),
+            c => self.condition(c),
+        };
+        if !pass {
+            return;
+        }
+        let rn = (op >> 16) & 15;
+        let rd = (op >> 12) & 15;
+        match (op >> 25) & 7 {
+            0b000 | 0b001 => {
+                if op & 0x0FFF_FFF0 == 0x012F_FF10 {
+                    // bx
+                    let target = self.arm_reg(op & 15, pc);
+                    if target & !1 == RETURN_ADDRESS {
+                        self.r[15] = RETURN_ADDRESS;
+                    } else {
+                        self.thumb = target & 1 != 0;
+                        self.r[15] = target & !1;
+                    }
+                } else if (op >> 25) & 7 == 0 && op & 0x0FC0_00F0 == 0x0000_0090 {
+                    // mul, mla (the destination is in bits 16..19)
+                    let rm = self.arm_reg(op & 15, pc);
+                    let rs = self.arm_reg((op >> 8) & 15, pc);
+                    let mut result = rm.wrapping_mul(rs);
+                    if op & (1 << 21) != 0 {
+                        result = result.wrapping_add(self.arm_reg(rd, pc));
+                    }
+                    self.r[rn as usize] = result;
+                    if op & (1 << 20) != 0 {
+                        self.nz(result);
+                    }
+                } else if (op >> 25) & 7 == 0 && op & 0x90 == 0x90 {
+                    // halfword and signed transfers
+                    let load = op & (1 << 20) != 0;
+                    let offset = if op & (1 << 22) != 0 { ((op >> 4) & 0xF0) | (op & 0xF) } else { self.arm_reg(op & 15, pc) };
+                    let base = self.arm_reg(rn, pc);
+                    let moved = if op & (1 << 23) != 0 { base.wrapping_add(offset) } else { base.wrapping_sub(offset) };
+                    let address = if op & (1 << 24) != 0 { moved } else { base };
+                    if op & (1 << 24) == 0 || op & (1 << 21) != 0 {
+                        self.r[rn as usize] = moved;
+                    }
+                    match ((op >> 5) & 3, load) {
+                        (1, true) => self.r[rd as usize] = read16(address),
+                        (1, false) => write16(address, self.r[rd as usize]),
+                        (2, true) => self.r[rd as usize] = sign_extend(read8(address), 8),
+                        (3, true) => self.r[rd as usize] = sign_extend(read16(address), 16),
+                        _ => panic!("thumb: ARM transfer {op:#010x} at {pc:#x}"),
+                    }
+                } else {
+                    self.arm_data_processing(op, pc);
+                }
+            }
+            0b010 | 0b011 => {
+                assert!(op & (1 << 25) == 0, "thumb: ARM register-offset transfer {op:#010x} at {pc:#x}");
+                let load = op & (1 << 20) != 0;
+                let byte = op & (1 << 22) != 0;
+                let offset = op & 0xFFF;
+                let base = self.arm_reg(rn, pc);
+                let moved = if op & (1 << 23) != 0 { base.wrapping_add(offset) } else { base.wrapping_sub(offset) };
+                let address = if op & (1 << 24) != 0 { moved } else { base };
+                if op & (1 << 24) == 0 || op & (1 << 21) != 0 {
+                    self.r[rn as usize] = moved;
+                }
+                if load {
+                    self.r[rd as usize] = if byte { read8(address) } else { read32(address & !3).rotate_right((address & 3) * 8) };
+                } else if byte {
+                    write8(address, self.r[rd as usize]);
+                } else {
+                    write32(address & !3, self.r[rd as usize]);
+                }
+            }
+            0b100 => {
+                let list = op & 0xFFFF;
+                let count = list.count_ones();
+                let base = self.r[rn as usize];
+                let up = op & (1 << 23) != 0;
+                let before = op & (1 << 24) != 0;
+                let mut address = if up { base + if before { 4 } else { 0 } } else { base - count * 4 + if before { 0 } else { 4 } };
+                for register in 0..16 {
+                    if list & (1 << register) != 0 {
+                        if op & (1 << 20) != 0 {
+                            self.r[register] = read32(address);
+                        } else {
+                            write32(address, self.r[register]);
+                        }
+                        address += 4;
+                    }
+                }
+                if op & (1 << 21) != 0 {
+                    self.r[rn as usize] = if up { base + count * 4 } else { base - count * 4 };
+                }
+            }
+            0b101 => {
+                let offset = ((((op & 0x00FF_FFFF) << 8) as i32) >> 6) as u32;
+                if op & (1 << 24) != 0 {
+                    self.r[14] = pc + 4;
+                }
+                self.r[15] = (pc + 8).wrapping_add(offset);
+            }
+            _ => panic!("thumb: ARM instruction {op:#010x} at {pc:#x}"),
+        }
+    }
+
+    fn arm_data_processing(&mut self, op: u32, pc: u32) {
+        let opcode = (op >> 21) & 15;
+        let set = op & (1 << 20) != 0;
+        let rn = (op >> 16) & 15;
+        let rd = ((op >> 12) & 15) as usize;
+        let (operand, shifter_carry) = if op & (1 << 25) != 0 {
+            let rotate = ((op >> 8) & 15) * 2;
+            let value = (op & 0xFF).rotate_right(rotate);
+            (value, if rotate == 0 { self.c } else { value >> 31 != 0 })
+        } else {
+            let value = self.arm_reg(op & 15, pc);
+            let register_shift = op & 0x10 != 0;
+            let amount = if register_shift { self.r[((op >> 8) & 15) as usize] & 0xFF } else { (op >> 7) & 31 };
+            self.arm_shift((op >> 5) & 3, value, amount, !register_shift)
+        };
+        let a = self.arm_reg(rn, pc);
+        let logical = matches!(opcode, 0 | 1 | 8 | 9 | 12 | 13 | 14 | 15);
+        let saved = (self.n, self.z, self.c, self.v);
+        let result = match opcode {
+            0 | 8 => a & operand,
+            1 | 9 => a ^ operand,
+            2 | 10 => self.sub(a, operand),
+            3 => self.sub(operand, a),
+            4 | 11 => self.add(a, operand),
+            5 => self.add_with_carry(a, operand, saved.2),
+            6 => self.add_with_carry(a, !operand, saved.2),
+            7 => self.add_with_carry(operand, !a, saved.2),
+            12 => a | operand,
+            13 => operand,
+            14 => a & !operand,
+            _ => !operand,
+        };
+        if logical {
+            if set {
+                self.nz(result);
+                self.c = shifter_carry;
+            }
+        } else if !set && !(8..=11).contains(&opcode) {
+            // the arithmetic helpers set flags: put them back
+            (self.n, self.z, self.c, self.v) = saved;
+        }
+        if (8..=11).contains(&opcode) {
+            return; // the test instructions only set flags
+        }
+        if rd == 15 {
+            self.r[15] = result & !1;
+        } else {
+            self.r[rd] = result;
+        }
+    }
+
     fn step(&mut self, host: &mut dyn Host) {
         let pc = self.r[15];
         LAST_PC.store(pc, std::sync::atomic::Ordering::Relaxed);
         let at = RING_AT.fetch_add(1, std::sync::atomic::Ordering::Relaxed) as usize;
         PC_RING[at % 64].store(pc, std::sync::atomic::Ordering::Relaxed);
-        assert!(pc >> 24 == 8, "thumb: running outside ROM at {pc:#010x}");
+        // the sound mixer runs from its copy in IWRAM
+        assert!(pc >> 24 == 8 || (MIXER_COPY..MIXER_COPY + 0x380).contains(&pc), "thumb: running outside ROM at {pc:#010x}");
+        if !self.thumb {
+            return self.arm_step(pc);
+        }
         let op = read16(pc);
         self.r[15] = pc + 2;
         // Reading r15 as an operand gives the instruction's address plus four.
@@ -311,6 +523,8 @@ impl Cpu {
                         } else if source & !1 == RETURN_ADDRESS {
                             self.r[15] = RETURN_ADDRESS;
                         } else {
+                            // an even address switches to ARM state
+                            self.thumb = source & 1 != 0;
                             self.enter(source, host);
                         }
                     }
