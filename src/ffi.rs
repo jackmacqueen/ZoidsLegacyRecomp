@@ -14498,6 +14498,113 @@ mod tests {
             assert!(failures.is_empty(), "{failures:#?}");
         }
 
+        mod save_transfer {
+            unsafe extern "C" {
+                #[link_name = "func_08093EC8"]
+                pub fn transfer(mode: u32, block: u32) -> i32;
+                #[link_name = "func_080ECCE4"]
+                pub fn write_sram(source: u32, destination: u32, count: u32, initial: i32) -> i32;
+                #[link_name = "func_080ECD68"]
+                pub fn call_r3(a: u32, b: u32, c: u32, routine: u32) -> i32;
+                #[link_name = "func_080ED0CC"]
+                pub fn compare_strings(a: u32, b: u32) -> i32;
+            }
+        }
+
+        /// The ROM's TransferSaveBlock runs on the host's save routines, which the C one uses too.
+        struct SaveHost;
+        impl crate::thumb::Host for SaveHost {
+            fn call(&mut self, address: u32, args: [u32; 4]) -> Option<u32> {
+                use save_transfer::*;
+                Some(unsafe {
+                    match address {
+                        0x080E_CCE4 => write_sram(args[0], args[1], args[2], 0) as u32,
+                        0x080E_D0CC => compare_strings(args[0], args[1]) as u32,
+                        _ => return None,
+                    }
+                })
+            }
+            // `bx r3` through the veneer: the routines in IWRAM that read and check the save
+            fn call_pointer(&mut self, target: u32, args: [u32; 4]) -> u32 {
+                unsafe { save_transfer::call_r3(args[0], args[1], args[2], target) as u32 }
+            }
+        }
+
+        const SAVE_RAM: u32 = 0x0E00_0000;
+        const SAVE_SIZE: usize = 0x1_0000;
+
+        fn save_image() -> Vec<u8> {
+            unsafe { std::slice::from_raw_parts(SAVE_RAM as usize as *const u8, SAVE_SIZE) }.to_vec()
+        }
+
+        fn restore_save(image: &[u8]) {
+            unsafe { std::ptr::copy_nonoverlapping(image.as_ptr(), SAVE_RAM as usize as *mut u8, SAVE_SIZE) };
+        }
+
+        #[test]
+        fn save_blocks_transfer_like_the_rom() {
+            let Some(_guard) = setup() else { return };
+            // the routines the game installs for reading and checking the save
+            wr32(0x0300_7750, 0x0300_6AB1);
+            wr32(0x0300_7754, 0x0300_6A11);
+            let blocks: Vec<(u32, u32)> = (0..8).map(|i| (rd32(0x087A_0A58 + i * 8), rd32(0x087A_0A58 + i * 8 + 4))).collect();
+            assert_eq!(blocks[7], (0, 0), "the table ends after seven blocks");
+            let start = capture_memory();
+            let mut failures = Vec::new();
+            for case in 0..400u32 {
+                restore_memory(&start);
+                let mut next = random_from(11_000 + case);
+                // a save of the game's blocks, then damaged in some way
+                for byte in 0..SAVE_SIZE as u32 {
+                    wr8(SAVE_RAM + byte, 0xFF);
+                }
+                for &(address, size) in &blocks[..7] {
+                    for byte in 0..size {
+                        wr8(address + byte, next(256) as u8);
+                    }
+                }
+                let saved = next(4) != 0; // otherwise a new cartridge
+                if saved {
+                    for block in 0..7 {
+                        unsafe { save_transfer::transfer(0, block) };
+                    }
+                }
+                let end = 4 + blocks[..7].iter().map(|b| b.1 as usize + 12).sum::<usize>();
+                for _ in 0..next(4) {
+                    let at = [next(4), 4 + next(11), 4 + next(end as u32 - 4)][next(3) as usize];
+                    wr8(SAVE_RAM + at, next(256) as u8);
+                }
+                if next(5) == 0 {
+                    // one block's tag erased, as on a cartridge written only that far
+                    let first = 4 + blocks[..next(7) as usize].iter().map(|b| b.1 + 12).sum::<u32>();
+                    for byte in 0..11 {
+                        wr8(SAVE_RAM + first + byte, 0xFF);
+                    }
+                }
+                // what the game holds differs from what was saved
+                for &(address, size) in &blocks[..7] {
+                    if next(2) == 0 {
+                        for byte in 0..size.min(16) {
+                            wr8(address + byte, next(256) as u8);
+                        }
+                    }
+                }
+                let (mode, block) = ([0u32, 1, 1, 2, 2, 3, 4, 0x100, 0x101, 0xFF][next(10) as usize], next(9) + if next(8) == 0 { 0x100 } else { 0 });
+                let before = (capture_memory(), save_image());
+                let c = unsafe { save_transfer::transfer(mode, block) };
+                let after_c = (capture_memory(), save_image());
+                restore_memory(&before.0);
+                restore_save(&before.1);
+                let rom = crate::thumb::Cpu::call(0x0809_3EC8, &[mode, block], &mut SaveHost) as i32;
+                let after_rom = (capture_memory(), save_image());
+                if c != rom || after_c.1 != after_rom.1 || first_difference(&after_c.0, &after_rom.0).is_some() {
+                    failures.push(format!("case {case} mode {mode} block {block}: C {c}, ROM {rom}, memory {:?}, save equal {}", first_difference(&after_c.0, &after_rom.0), after_c.1 == after_rom.1));
+                }
+                restore_save(&before.1);
+            }
+            assert!(failures.is_empty(), "{failures:#?}");
+        }
+
         #[test]
         fn zoid_data_and_item_screens_match_the_rom() {
             pause_screens_match_the_rom(2000, 160, &[(0x080B_0980, None), (0x080A_F924, None)]);

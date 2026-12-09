@@ -770,6 +770,7 @@ const DECOMP_M1_SOURCES: &[&str] = &[
     // Save
     "save/init_sram_access.c",
     "save/invalidate_save_blocks.c",
+    "save/transfer_save_block.c",
     "save/read_save_block_0.c",
     "save/read_save_block_1.c",
     "save/read_save_block_2.c",

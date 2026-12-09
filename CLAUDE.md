@@ -10,7 +10,7 @@ Read `DESHIMMING_GUIDE.md` for the full breakdown of which shims stay permanentl
 
 The shim files for game logic are deleted, and the last game logic hidden in the "permanent" files (title menu, demo skip task, title particles, battle camouflage window, pilot ability lookup) is ported. What remains is porting functions that were never shimmed (see "Functions only reached through ROM pointers" and "Challenge mode") and, if wanted, the hand-written functions below.
 
-**TODO (backburner):** `RunGameStateMachine` (once the link modes 13/14 exist), `SortActiveSprites` (checked equal to the ROM through the sprite test, still hand-written), `TransferSaveBlock` (read against the disassembly, no test: equal except for invalid block ids and modes), and small plumbing (scanline events, HBlank set/clear, deferred callbacks, transfer queue).
+**TODO (backburner):** `RunGameStateMachine` (once the link modes 13/14 exist), `SortActiveSprites` (checked equal to the ROM through the sprite test, still hand-written), and small plumbing (scanline events, HBlank set/clear, deferred callbacks, transfer queue).
 
 ### Scanline windows, screen transitions and sprites: compared with the ROM
 - `BuildPolygonScanlineWindows` (`graphics/build_polygon_scanline_windows.c`) and `UpdateSpritesAndBuildOam` (`graphics/update_sprites_and_build_oam.c`) were wrong in the shim and are now clean C from the ROM. Tests with random state: `scanline_window_builders_match_the_rom` (scaled, polygon, rotating split), `simple_window_shapes_match_the_rom` (chevron, rotated square, `UpdateDisplayWindowRegisters`), `screen_transition_frames_match_the_rom` (every kind), `sprite_update_and_oam_match_the_rom` (random sprite pools with frames, animations, rotation, scale, dynamic tiles, doubled and window sprites).
@@ -97,6 +97,10 @@ All eleven scenes `EventCallSceneFunction` runs (numbers 0-10) are compiled in `
 - Mutation-checked. Survivors that cannot differ in the test: the last byte of the 0x6A08 save area backup (backup and source agree), the failed-save music (the test host's save writes never fail) and a stray write beside the unit record clear.
 - With this, nothing a single-player game reaches is missing except audio; link battle and trade (modes 13 and 14) stay out on purpose and the dispatcher idles on them.
 
+### Save block transfer: ported
+`save/transfer_save_block.c` (`func_08093EC8`, replacing the hand-written shim in `sram_and_menus.c`) reads, writes and checks one save block (mode 0 write, 1 read, 2 check; any other mode leaves with the tag difference, as the ROM does). Compared with the ROM by `save_blocks_transfer_like_the_rom` (400 cases: fresh and damaged saves, every block, modes 0-4 and wrapped values). The ROM side runs on the host's SRAM routines; its `bx r3` veneer goes through `Host::call_pointer`, which must pass the arguments on (`RomHost`'s ignores them). The ROM does not check the table's terminator entry; its size 0 makes the transfer harmless, so the port does not either.
+- Mutation-checked. Survivors that cannot differ: the retry count (host reads and writes never fail), the failed tag write's return value, `&&` vs `||` in the table end test (no half-empty entry), the redundant `(u8)` in the sum, and `mode != SAVE_CHECK` before the copy (only modes 1 and 2 get there).
+
 ### Null-pilot reads
 The GBA tolerates reading through a null pilot pointer (protected BIOS memory); the host segfaults. `RecalculateBattleUnitStats` is guarded for the disabled-pilot case. Watch for the same pattern in ports.
 
@@ -126,7 +130,7 @@ cargo test
 ```
 - `.cargo/config.toml` sets `ZOIDS_STRICT_CALLBACKS = "1"` by default.
 - Speed: tests build the Rust at `opt-level = 1` and the build script at 2, while the C stays at `-O0` in debug builds (`new_c_build` in `build.rs`) and compiles in parallel. Tests share one GBA memory, so they run one at a time under `ENGINE_LOCK`; a slow comparison can split itself over child processes with `shard_across_processes`.
-- `build.rs` must pass `run_static_porting_checks()` with zero warnings, and all 392 tests (`ppu::tests::*`, `ffi::tests::*`, and `ffi::tests::battle_c::*`) must pass.
+- `build.rs` must pass `run_static_porting_checks()` with zero warnings, and all 393 tests (`ppu::tests::*`, `ffi::tests::*`, and `ffi::tests::battle_c::*`) must pass.
 - `ffi::tests::battle_c::*` (in `src/ffi.rs`) call the ported battle C directly through FFI by `func_08...` alias and poke/read GBA memory at its real fixed addresses (RAM, ROM, sprites). When you port a function, add tests there; a good check is to mutate the C and confirm a test fails (beware equivalent mutants). They `return` early if no ROM is loaded, so a missing `ZoidsLegacy.gba` makes them pass vacuously.
 - Known open question: `AddBattleEffect`'s slot scan can reach index 32 (one past `effects[]`) because it wraps only when `slot > 0x1F`; the C matches the m2c output but is untested for a full table.
 
