@@ -14129,6 +14129,107 @@ mod tests {
             assert!(failures.is_empty(), "{failures:#?}");
         }
 
+        mod challenge_mode {
+            unsafe extern "C" {
+                #[link_name = "func_080E4518"]
+                pub fn battle_units();
+                #[link_name = "func_080E47EC"]
+                pub fn course_menu();
+                #[link_name = "func_080E4948"]
+                pub fn round_rows();
+                #[link_name = "func_080E4A44"]
+                pub fn run();
+            }
+        }
+
+        /// The pause host (it keeps the save chip out of the interpreter), with waits that end screen transitions.
+        struct ChallengeHost;
+        impl crate::thumb::Host for ChallengeHost {
+            fn call(&mut self, address: u32, args: [u32; 4]) -> Option<u32> {
+                if address == 0x080E_D17C {
+                    database_update();
+                    return Some(0);
+                }
+                PauseHost.call(address, args)
+            }
+            fn call_with_stack(&mut self, address: u32, args: [u32; 4], sp: u32) -> Option<u32> {
+                if address == 0x080E_D17C {
+                    return self.call(address, args);
+                }
+                PauseHost.call_with_stack(address, args, sp)
+            }
+            fn call_pointer(&mut self, target: u32, args: [u32; 4]) -> u32 {
+                RomHost.call_pointer(target, args)
+            }
+        }
+
+        #[test]
+        fn challenge_mode_matches_the_rom() {
+            let Some(_guard) = setup() else { return };
+            let mut failures = Vec::new();
+            let states = [0u32, 0x10, 0x20, 0x1000, 0x1010, 0x1020, 0x2000, 0x3000];
+            for case in 0..220u32 {
+                let mut next = random_from(8000 + case);
+                stage_menus(case);
+                stage_lab(&mut next);
+                random_keys(&mut next);
+                let kind = case % 11;
+                if kind < 8 {
+                    // walk the menus a little, then back out
+                    let mut keys = vec![0u16; 4];
+                    for _ in 0..2 {
+                        keys.extend(std::iter::repeat([0x80u16, 0, 0]).take(next(6) as usize).flatten());
+                        keys.extend([1, 0, 0, 0, 0, 0, 0, 0]);
+                    }
+                    keys.extend(MENU_KEY_SCRIPT.lock().unwrap().iter().copied());
+                    *MENU_KEY_SCRIPT.lock().unwrap() = keys;
+                    MENU_KEY_SCRIPT.lock().unwrap().extend(std::iter::repeat([2u16, 0, 0]).take(60).flatten());
+                }
+                wr32(0x0202_1690, 16);
+                wr16(0x0203_2E76, states[kind as usize % 8] as u16);
+                wr8(0x0203_2E74, next(10) as u8);
+                wr8(0x0203_2E78, next(5) as u8);
+                for i in 0..10 {
+                    wr8(0x0203_2E79 + i, next(2) as u8);
+                    wr8(0x0202_17F4 + i, next(30) as u8);
+                }
+                for i in 0..5 {
+                    wr8(0x0203_2E83 + i, next(2) as u8);
+                }
+                let density = [10, 50, 90][next(3) as usize];
+                for i in 0..50 {
+                    wr8(0x0202_EE8C + i, u8::from(next(100) < density));
+                }
+                for i in 0..72 {
+                    wr8(0x0202_EE44 + i, if next(100) < 60 { 0xFF } else { next(256) as u8 });
+                }
+                wr8(0x0202_EE8C + 0, 1);
+                for i in 0..30 {
+                    wr8(0x0202_EC08 + i, next(256) as u8);
+                }
+                let address = match kind {
+                    8 => 0x080E_4518,
+                    9 => 0x080E_47EC,
+                    10 => 0x080E_4948,
+                    _ => 0x080E_4A44,
+                };
+                let c = || unsafe {
+                    match address {
+                        0x080E_4518 => challenge_mode::battle_units(),
+                        0x080E_47EC => challenge_mode::course_menu(),
+                        0x080E_4948 => challenge_mode::round_rows(),
+                        _ => challenge_mode::run(),
+                    }
+                };
+                let rom = || {
+                    crate::thumb::Cpu::call(address, &[], &mut ChallengeHost);
+                };
+                failures.extend(compare_runs(database_update, &c, &rom, &format!("case {case} at {address:#x} state {:#x}", rd16(0x0203_2E76))));
+                assert!(failures.len() < 4, "{failures:#?}");
+            }
+            assert!(failures.is_empty(), "{failures:#?}");
+        }
+
         #[test]
         fn zoid_data_and_item_screens_match_the_rom() {
             pause_screens_match_the_rom(2000, 160, &[(0x080B_0980, None), (0x080A_F924, None)]);

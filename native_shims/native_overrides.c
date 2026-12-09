@@ -768,6 +768,7 @@ extern void RunZoidFormChangeScene(void) asm("func_080CFEE4");
 extern void RunClearDataSave(void) asm("func_080A68F0");
 extern void RunCredits(void) asm("func_080E5000");
 extern void RunDatabase(void) asm("func_080E3EA0");
+extern void RunChallengeMenu(void) asm("func_080E4A44");
 extern uint32_t g_initial_mode_override;
 void RunGameStateMachine(void) {
     ResetEquipmentStatBufferDepth();
@@ -807,6 +808,8 @@ void RunGameStateMachine(void) {
             RunTownMap();
         } else if (mode == 15u) {
             RunDatabase();
+        } else if (mode == 16u) {
+            RunChallengeMenu();
         } else if (mode == 17u) {
             RunLoadGame();
         } else if (mode == 18u) {

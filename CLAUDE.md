@@ -10,7 +10,7 @@ Read `DESHIMMING_GUIDE.md` for the full breakdown of which shims stay permanentl
 
 The shim files for game logic are deleted, and the last game logic hidden in the "permanent" files (title menu, demo skip task, title particles, battle camouflage window, pilot ability lookup) is ported. What remains is porting functions that were never shimmed (see "Functions only reached through ROM pointers" and "Challenge mode") and, if wanted, the hand-written functions below.
 
-**TODO (backburner):** `RunGameStateMachine` (once the missing modes exist: link battle and trade 13/14, challenge menu 16), `SortActiveSprites` (checked equal to the ROM through the sprite test, still hand-written), `TransferSaveBlock` (read against the disassembly, no test: equal except for invalid block ids and modes), and small plumbing (scanline events, HBlank set/clear, deferred callbacks, transfer queue).
+**TODO (backburner):** `RunGameStateMachine` (once the link modes 13/14 exist), `SortActiveSprites` (checked equal to the ROM through the sprite test, still hand-written), `TransferSaveBlock` (read against the disassembly, no test: equal except for invalid block ids and modes), and small plumbing (scanline events, HBlank set/clear, deferred callbacks, transfer queue).
 
 ### Scanline windows, screen transitions and sprites: compared with the ROM
 - `BuildPolygonScanlineWindows` (`graphics/build_polygon_scanline_windows.c`) and `UpdateSpritesAndBuildOam` (`graphics/update_sprites_and_build_oam.c`) were wrong in the shim and are now clean C from the ROM. Tests with random state: `scanline_window_builders_match_the_rom` (scaled, polygon, rotating split), `simple_window_shapes_match_the_rom` (chevron, rotated square, `UpdateDisplayWindowRegisters`), `screen_transition_frames_match_the_rom` (every kind), `sprite_update_and_oam_match_the_rom` (random sprite pools with frames, animations, rotation, scale, dynamic tiles, doubled and window sprites).
@@ -74,7 +74,7 @@ All eleven scenes `EventCallSceneFunction` runs (numbers 0-10) are compiled in `
 `events/commands/` growth offer, level up and effect grant (shared `pulse_event_command.h`) and the armor shop command, compared with the ROM (`pulse_event_commands_match_the_rom`). Event commands that jump (`SeekEventCommand` to a label such as 127 or 128) need that label in a test's script bytes, or the search never ends.
 
 ### Form change, clear data and credits: ported
-`game/modes/run_zoid_form_change_scene.c`, `run_clear_data_save.c` and `run_credits.c` (modes 11, 18, 19) are compared with the ROM (`zoid_form_change_scene_matches_the_rom`, `clear_data_save_matches_the_rom`, `credits_match_the_rom`) and run through the host dispatcher (`headless_form_change_and_ending_screens_run_to_the_next_mode`). A new game mode also needs a case in the host's own `RunGameStateMachine` (`native_overrides.c`), which idles on any mode it does not list. Still unlisted: link battle and trade (13, 14) and the challenge menu (16).
+`game/modes/run_zoid_form_change_scene.c`, `run_clear_data_save.c` and `run_credits.c` (modes 11, 18, 19) are compared with the ROM (`zoid_form_change_scene_matches_the_rom`, `clear_data_save_matches_the_rom`, `credits_match_the_rom`) and run through the host dispatcher (`headless_form_change_and_ending_screens_run_to_the_next_mode`). A new game mode also needs a case in the host's own `RunGameStateMachine` (`native_overrides.c`), which idles on any mode it does not list. Still unlisted: link battle and trade (13, 14).
 
 ### Title screen, demo and camouflage: ported
 `game/modes/run_title_menu.c`, `game/run_start_button_scene_skip_task.c`, the title particles and `UpdateBattleScanlineWindowDisplay` are compared with the ROM (`title_menu_matches_the_rom`, `demo_skip_task_matches_the_rom`, `title_particles_match_the_rom`, `battle_window_display_matches_the_rom`); `headless_title_screen_plays_its_demo` runs the demo, its camouflaged Zoid and START to leave it.
@@ -89,8 +89,10 @@ All eleven scenes `EventCallSceneFunction` runs (numbers 0-10) are compiled in `
 - Mutation-checked. Survivors that cannot differ: the equipment id 100 boundary (no id 100 in the list), character 72 (in no list). Not reached: the `% 16` and `% 8` animation cycle wrap in the character viewer (needs 15+ finished animations in one visit).
 - Original quirk kept out: destroying a null body group (Zoid without a body) reads BIOS on the GBA; the port skips it.
 
-### Challenge mode
-Not reachable: `RunChallengeMenu` is not compiled, and neither is the `InitializeChallengeBattleUnits` it calls. Port them together.
+### Challenge mode (game mode 16): ported
+`game/modes/run_challenge_menu.c` (course and round menus, battle staging, win rewards and saving, defeat restore), `battle/initialize_challenge_battle_units.c`, `ui/initialize_challenge_course_menu.c` and `ui/build_challenge_round_selection_rows.c` (shared `ui/challenge_menu.h`) are compiled and compared with the ROM by `challenge_mode_matches_the_rom` (220 cases over every menu state and the three helpers). `RunGameStateMachine` runs mode 16. `RunBattle` returns here with state 0x2000 (won) or 0x3000 (lost).
+- Mutation-checked. Survivors that cannot differ in the test: the last byte of the 0x6A08 save area backup (backup and source agree), the failed-save music (the test host's save writes never fail) and a stray write beside the unit record clear.
+- With this, nothing a single-player game reaches is missing except audio; link battle and trade (modes 13 and 14) stay out on purpose and the dispatcher idles on them.
 
 ### Null-pilot reads
 The GBA tolerates reading through a null pilot pointer (protected BIOS memory); the host segfaults. `RecalculateBattleUnitStats` is guarded for the disabled-pilot case. Watch for the same pattern in ports.
@@ -121,7 +123,7 @@ cargo test
 ```
 - `.cargo/config.toml` sets `ZOIDS_STRICT_CALLBACKS = "1"` by default.
 - Speed: tests build the Rust at `opt-level = 1` and the build script at 2, while the C stays at `-O0` in debug builds (`new_c_build` in `build.rs`) and compiles in parallel. Tests share one GBA memory, so they run one at a time under `ENGINE_LOCK`; a slow comparison can split itself over child processes with `shard_across_processes`.
-- `build.rs` must pass `run_static_porting_checks()` with zero warnings, and all 389 tests (`ppu::tests::*`, `ffi::tests::*`, and `ffi::tests::battle_c::*`) must pass.
+- `build.rs` must pass `run_static_porting_checks()` with zero warnings, and all 390 tests (`ppu::tests::*`, `ffi::tests::*`, and `ffi::tests::battle_c::*`) must pass.
 - `ffi::tests::battle_c::*` (in `src/ffi.rs`) call the ported battle C directly through FFI by `func_08...` alias and poke/read GBA memory at its real fixed addresses (RAM, ROM, sprites). When you port a function, add tests there; a good check is to mutate the C and confirm a test fails (beware equivalent mutants). They `return` early if no ROM is loaded, so a missing `ZoidsLegacy.gba` makes them pass vacuously.
 - Known open question: `AddBattleEffect`'s slot scan can reach index 32 (one past `effects[]`) because it wraps only when `slot > 0x1F`; the C matches the m2c output but is untested for a full table.
 
