@@ -118,6 +118,8 @@ struct GpuState {
     render_pipeline: wgpu::RenderPipeline,
     bind_group: wgpu::BindGroup,
     rgba_buf: Vec<u8>,
+    /// Whether `present` returns at once, so the game has to time its own frames.
+    self_paced: bool,
     /// How long the last frame took to draw (software PPU) and to upload and present.
     last_ppu: Duration,
     last_present: Duration,
@@ -158,12 +160,23 @@ impl GpuState {
             .find(|f| f.is_srgb())
             .unwrap_or(surface_caps.formats[0]);
 
+        // A present that does not wait for the display (mailbox) cannot stall a frame by a whole
+        // refresh when the compositor is late; the game is then timed by `about_to_wait`.
+        // ZOIDS_VSYNC=1 keeps the display's own pacing.
+        let present_mode = if std::env::var_os("ZOIDS_VSYNC").is_none()
+            && surface_caps.present_modes.contains(&wgpu::PresentMode::Mailbox)
+        {
+            wgpu::PresentMode::Mailbox
+        } else {
+            wgpu::PresentMode::AutoVsync
+        };
+        eprintln!("[present] {:?}", present_mode);
         let config = wgpu::SurfaceConfiguration {
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
             format,
             width: size.width.max(1),
             height: size.height.max(1),
-            present_mode: wgpu::PresentMode::AutoVsync,
+            present_mode,
             alpha_mode: surface_caps.alpha_modes[0],
             view_formats: vec![],
             desired_maximum_frame_latency: 2,
@@ -275,6 +288,7 @@ impl GpuState {
             render_pipeline,
             bind_group,
             rgba_buf: vec![0u8; (GBA_WIDTH * GBA_HEIGHT * 4) as usize],
+            self_paced: present_mode == wgpu::PresentMode::Mailbox,
             last_ppu: Duration::ZERO,
             last_present: Duration::ZERO,
         }
@@ -464,6 +478,7 @@ struct App {
     frame_count: u64,
     perf: Perf,
     pacer: Pacer,
+    self_paced: bool,
 }
 
 impl App {
@@ -476,6 +491,7 @@ impl App {
             frame_count: 0,
             perf: Perf::new(),
             pacer: Pacer::new(),
+            self_paced: false,
         }
     }
 
@@ -511,7 +527,11 @@ impl ApplicationHandler for App {
                     .expect("Failed to create window"),
             );
             let gpu = GpuState::new(window.clone());
+            self.self_paced = gpu.self_paced;
             self.pacer.set_display(window.current_monitor().and_then(|m| m.refresh_rate_millihertz()));
+            if gpu.self_paced {
+                self.pacer.locked = true; // redraws come on the GBA's clock: one step each
+            }
             self.window = Some(window);
             self.gpu = Some(gpu);
             self.next_frame_time = Instant::now();
@@ -568,7 +588,12 @@ impl ApplicationHandler for App {
             if let Some(window) = &self.window {
                 window.request_redraw();
             }
-            self.next_frame_time = now + Duration::from_millis(4);
+            self.next_frame_time = if self.self_paced {
+                // the GBA's clock; if the loop fell behind, carry on from now
+                (earliest + GBA_FRAME_DURATION).max(now)
+            } else {
+                now + Duration::from_millis(4)
+            };
         }
         event_loop.set_control_flow(ControlFlow::WaitUntil(self.next_frame_time));
     }

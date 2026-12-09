@@ -163,4 +163,4 @@ The game copies a few ARM routines into IWRAM and calls them there; the host pro
 - `[profile.dev]` is optimised (`opt-level = 2`, dependencies 3): unoptimised, the software PPU took ~10 ms a frame with spikes past 16.7 ms, the main cause of stutter. It now takes 2-4 ms.
 - `ZOIDS_PERF=1` prints per-frame timings every 120 frames (game, PPU, upload+present, gaps between frames).
 - `Pacer` in `main.rs` steps the game by elapsed time (or one step per frame on a ~60 Hz display whose rate winit reports), so a late frame no longer slows the game or the sound. Audio keeps a 50 ms cushion and adjusts its rate by at most 1% to hold it (`Playback` in `audio.rs`).
-- Remaining spikes (30-80 ms) were inside `present` (swap chain / compositor on Intel + Wayland), not in the game.
+- The remaining spikes were whole missed vsyncs inside a blocking `present` (compositor on Intel + Wayland). Mailbox present is now used when available, with frames timed on the GBA clock in `about_to_wait` (one game step each); `ZOIDS_VSYNC=1` restores the blocking vsync present.
