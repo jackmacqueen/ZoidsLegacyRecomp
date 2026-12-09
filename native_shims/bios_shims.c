@@ -478,6 +478,20 @@ static s32 native_hblank_bg0_scroll_cb(void) {
     return 0;
 }
 
+/* BG1 scroll (ROM 0x08000894): each line takes its horizontal and vertical scroll from the buffer on screen. */
+static s32 native_hblank_bg1_scroll_cb(void) {
+    u16 vcount = *(const volatile u16 *)GBA_PTR(REG_VCOUNT_ADDR);
+    u8 bank;
+
+    if (vcount >= 160u) {
+        return 0;
+    }
+    bank = *(const volatile u8 *)GBA_PTR(0x02031C99u);
+    *(volatile u32 *)GBA_PTR(0x04000014u) =
+        *(const volatile u32 *)GBA_PTR(0x02031C9Au + (u32)vcount * 4u + (u32)bank * 640u);
+    return 0;
+}
+
 static void *resolve_callback(uintptr_t addr_or_fn, void *caller_ret) {
     return resolve_callback_impl(addr_or_fn, caller_ret, "CallFunctionR*");
 }
@@ -520,6 +534,10 @@ static void *resolve_callback_impl(uintptr_t addr_or_fn, void *caller_ret, const
     if ((addr32 & ~1u) == 0x030060FCu
         && memcmp((const void *)GBA_PTR(0x030060FCu), (const void *)GBA_PTR(0x08000844u), 80) == 0) {
         return (void *)native_hblank_bg0_scroll_cb;
+    }
+    if ((addr32 & ~1u) == 0x030060FCu
+        && memcmp((const void *)GBA_PTR(0x030060FCu), (const void *)GBA_PTR(0x08000894u), 80) == 0) {
+        return (void *)native_hblank_bg1_scroll_cb;
     }
     void *target = native_lookup_rom_func(addr32);
     if (!target) {

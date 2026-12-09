@@ -11563,6 +11563,8 @@ mod tests {
         }
 
         /// Everything a fusion cutscene waits for happens every so often.
+        static SCENE_WAIT_CAP: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(3000);
+
         extern "C" fn fusion_update() {
             if ROM_SIDE.load(std::sync::atomic::Ordering::Relaxed) {
                 rom_update();
@@ -11570,7 +11572,7 @@ mod tests {
                 host_update();
             }
             let n = UPDATE_TRACE.lock().unwrap().len();
-            assert!(n < 3000, "the cutscene never finishes");
+            assert!(n < SCENE_WAIT_CAP.load(std::sync::atomic::Ordering::Relaxed), "the cutscene never finishes");
             if n % 17 == 9 {
                 wr8(0x0300_5F70, 0);
             }
@@ -11581,6 +11583,236 @@ mod tests {
             }
             wr8(0x0300_5F72, rd8(0x0300_5F71).wrapping_sub((n % 5 != 0) as u8));
             wr8(0x0203_2F62, (n % 13 == 5) as u8);
+        }
+
+        /// Scenes that keep a polygon list on the stack hand its address to the display:
+        /// the ROM's is in IWRAM and the host's is not, so that word is left out.
+        static STACK_POLYGONS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+        /// Where a camera task (which is not running here) would have the camera by now.
+        /// The wave task (not running in these tests) ends the scene's spreading phase.
+        static WAVE_ENDS_AT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        /// The streak task (not running here) counts its streaks.
+        static STREAK_COUNTER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        static PRESS_A: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        static CAMERA_PACE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+        extern "C" fn scene_update() {
+            let pace = CAMERA_PACE.load(std::sync::atomic::Ordering::Relaxed);
+            if pace != 0 {
+                let wait = UPDATE_TRACE.lock().unwrap().len() as u32;
+                wr32(0x0300_0054, wait.saturating_sub(100).saturating_mul(pace).min(0x1000));
+            }
+            if STACK_POLYGONS.load(std::sync::atomic::Ordering::Relaxed) {
+                wr32(0x0300_5F0C, 0);
+            }
+            fusion_update();
+            let ends = WAVE_ENDS_AT.load(std::sync::atomic::Ordering::Relaxed);
+            if ends != 0 && UPDATE_TRACE.lock().unwrap().len() >= ends && rd8(0x0203_21A0) == 1 {
+                wr8(0x0203_21A0, 2);
+            }
+            if STREAK_COUNTER.load(std::sync::atomic::Ordering::Relaxed) {
+                wr32(0x0203_1C10, (UPDATE_TRACE.lock().unwrap().len() as u32 * 2).min(300));
+            }
+            // scenes with captions wait for the player
+            if PRESS_A.load(std::sync::atomic::Ordering::Relaxed) {
+                wr16(0x0300_000E, if UPDATE_TRACE.lock().unwrap().len() % 11 == 3 { KEY_A } else { 0 });
+            }
+        }
+
+        /// An update for scene tasks: queued palette copies are replaced by what they
+        /// would copy (the source of the task's own buffer lies on the stack, and so
+        /// at a different address on the host).
+        extern "C" fn task_update() {
+            for entry in 0..16u32 {
+                let queued = 0x0300_5DE8 + entry * 16;
+                // only the palette copies these tasks queue
+                if rd32(queued) == 1 && rd32(queued + 8) == 0x0500_0200 && rd32(queued + 12) == 32 {
+                    let (source, bytes) = (rd32(queued + 4), rd32(queued + 12));
+                    let digest = (0..bytes).fold(0u32, |h, i| h.wrapping_mul(31).wrapping_add(rd8(source + i) as u32 + 1));
+                    wr32(queued + 4, digest);
+                    wr32(queued, 0x101); // done: still pending, but not to be digested again
+                }
+            }
+            host_update();
+        }
+
+        /// A task that never returns, run in C and in the ROM for `waits` waits.
+        fn compare_endless_task(task: unsafe extern "C" fn(), rom_address: u32, waits: u32, what: &str) -> Option<String> {
+            let run = || unsafe { title_screen::native_test_run_for_yields(task, waits) };
+            let rom = || {
+                let result = std::panic::catch_unwind(|| {
+                    crate::thumb::Cpu::call(rom_address, &[], &mut TitleHost(task_update, waits));
+                });
+                assert!(result.is_err_and(|e| e.downcast_ref::<&str>() == Some(&"enough waits")));
+            };
+            compare_runs(task_update, &run, &rom, what)
+        }
+
+        #[test]
+        fn scene_tasks_match_the_rom() {
+            unsafe extern "C" {
+                #[link_name = "func_080A6E14"]
+                fn red_pulse();
+                #[link_name = "func_080A876C"]
+                fn alpha_pulse();
+                #[link_name = "func_080A829C"]
+                fn streak_emitter();
+                #[link_name = "func_080A8FAC"]
+                fn wave_task();
+            }
+            let Some(_guard) = setup() else { return };
+            let mut failures = Vec::new();
+            for seed in 0..4u32 {
+                let mut next = random_from(7000 + seed);
+                stage_battle_rewards(seed);
+                for colour in 0..16 {
+                    wr16(0x0500_0200 + colour * 2, next(0x8000) as u16);
+                }
+                failures.extend(compare_endless_task(red_pulse, 0x080A_6E14, 70, &format!("red pulse {seed}")));
+                stage_battle_rewards(seed);
+                failures.extend(compare_endless_task(alpha_pulse, 0x080A_876C, 70, &format!("alpha pulse {seed}")));
+                stage_battle_rewards(seed);
+                wr8(0x0203_3F36, (seed % 2) as u8);
+                failures.extend(compare_endless_task(streak_emitter, 0x080A_829C, 500, &format!("streaks {seed}")));
+                stage_battle_rewards(seed);
+                wr8(0x0203_21A0, [0, 1, 1, 2][seed as usize]);
+                wr8(0x0203_1C99, (seed % 2) as u8);
+                wr32(0x0203_219C, [0x6000u32, 0x1234, 0xFFFF_F000, 0x40][seed as usize]);
+                failures.extend(compare_endless_task(wave_task, 0x080A_8FAC, 300, &format!("wave {seed}")));
+            }
+            assert!(failures.is_empty(), "{failures:#?}");
+        }
+
+        #[test]
+        fn projected_sprite_callbacks_match_the_rom() {
+            unsafe extern "C" {
+                #[link_name = "func_080A6DB0"]
+                fn bobbing(sprite: u32);
+                #[link_name = "func_080BAE60"]
+                fn half_scale(sprite: u32);
+            }
+            let Some(_guard) = setup() else { return };
+            const CAMERA: u32 = 0x0300_33C4;
+            const SPRITE: u32 = 0x0203_F400;
+            let mut failures = Vec::new();
+            for case in 0..300u32 {
+                let mut next = random_from(7100 + case);
+                stage_battle_rewards(case % 3);
+                // a camera that sees most points, sometimes not at all
+                wr32(CAMERA, next(0x4000));
+                wr32(CAMERA + 4, next(0x4000));
+                wr32(CAMERA + 8, next(0x2000));
+                wr32(CAMERA + 0x14, 100 + next(40));
+                wr32(CAMERA + 0x18, 60 + next(40));
+                wr32(CAMERA + 0x1C, if case % 17 == 0 { 0 } else { 0x40 + next(0x600) });
+                for i in 0..9 {
+                    wr16(CAMERA + 0x40 + i * 2, [0x100u16, 0, 0, 0, 0x100, 0, 0, 0, 0x100][i as usize].wrapping_add(next(0x60) as u16).wrapping_sub(0x30));
+                }
+                wr32(CAMERA + 0x60, if case % 13 == 0 { 0x200 } else { 0x40000 });
+                wr32(SPRITE, 0x21 | if case % 2 == 0 { 0x20000 } else { 0 });
+                wr32(SPRITE + 40, next(0x8000));
+                wr32(SPRITE + 44, next(0x4000));
+                wr32(SPRITE + 48, next(0x8000));
+                wr16(SPRITE + 52, next(0x400) as u16);
+                wr16(SPRITE + 54, 0);
+                let (c, rom_address): (unsafe extern "C" fn(u32), u32) = if case % 2 == 0 { (bobbing, 0x080A_6DB0) } else { (half_scale, 0x080B_AE60) };
+                let run = || {
+                    for _ in 0..3 {
+                        unsafe { c(SPRITE) };
+                    }
+                };
+                let rom = || {
+                    for _ in 0..3 {
+                        crate::thumb::Cpu::call(rom_address, &[SPRITE], &mut TitleHost(quiet_update, 0));
+                    }
+                };
+                failures.extend(compare_runs(quiet_update, &run, &rom, &format!("case {case}")));
+                assert!(failures.len() < 3, "{failures:#?}");
+            }
+            assert!(failures.is_empty(), "{failures:#?}");
+        }
+
+        /// The story scenes that EventCallSceneFunction runs by number.
+        #[test]
+        fn story_scenes_match_the_rom() {
+            unsafe extern "C" {
+                #[link_name = "func_080A53B0"]
+                fn call_scene_function(slot: u8, cursor: *mut *const u8) -> i32;
+            }
+            let Some(_guard) = setup() else { return };
+            SCENE_WAIT_CAP.store(3000, std::sync::atomic::Ordering::Relaxed);
+            let mut failures = Vec::new();
+            let mut run = |scene: u8, seed: u32, stage: &dyn Fn(u32)| {
+                stage_battle_rewards(seed);
+                wr8(0x0300_0074, 1);
+                stage(seed);
+                STACK_POLYGONS.store(scene == 1, std::sync::atomic::Ordering::Relaxed);
+                WAVE_ENDS_AT.store(if scene == 9 { 500 } else { 0 }, std::sync::atomic::Ordering::Relaxed);
+                STREAK_COUNTER.store(scene == 7, std::sync::atomic::Ordering::Relaxed);
+                PRESS_A.store(matches!(scene, 2 | 3 | 5 | 6 | 7 | 8 | 10), std::sync::atomic::Ordering::Relaxed);
+                CAMERA_PACE.store(if scene == 5 || scene == 6 || scene == 7 { 0x40 } else { 0 }, std::sync::atomic::Ordering::Relaxed);
+                let what = format!("scene {scene} seed {seed}");
+                failures.extend(compare_command_with(scene_update, 0x080A_53B0, call_scene_function, &[0, scene], &what));
+            };
+            for seed in 0..6 {
+                // a map of some size, the camera somewhere on it
+                run(0, seed, &|seed| {
+                    wr16(0x0203_24A4, [20, 40, 16, 30, 17, 25][seed as usize]);
+                    wr16(0x0203_24A6, [15, 30, 10, 12, 11, 40][seed as usize]);
+                    for (i, v) in [0x1000u32, 0x1400, 0, 0xF000 * 2, 0x2800 * seed].into_iter().enumerate().take(4) {
+                        wr32(0x0300_0054 + i as u32 * 4, v);
+                    }
+                });
+            }
+            for seed in 0..2 {
+                run(1, seed, &|_| {});
+            }
+            for seed in 0..2 {
+                run(5, seed, &|_| {});
+            }
+            for seed in 0..2 {
+                run(6, seed, &|_| {});
+            }
+            for seed in 0..2 {
+                run(7, seed, &|_| {});
+            }
+            for seed in 0..2 {
+                run(10, seed, &|seed| {
+                    for colour in 0..16 {
+                        wr16(0x0500_0220 + colour * 2, (seed * 0x2468 + colour * 0x0B17) as u16 & 0x7FFF);
+                    }
+                });
+            }
+            for seed in 0..2 {
+                run(8, seed, &|seed| {
+                    for colour in 0..16 {
+                        wr16(0x0500_0200 + colour * 2, (seed * 0x3141 + colour * 0x0C65) as u16 & 0x7FFF);
+                    }
+                });
+            }
+            for seed in 0..2 {
+                run(3, seed, &|seed| {
+                    for colour in 0..16 {
+                        wr16(0x0500_0200 + colour * 2, (seed * 0x1D2B + colour * 0x0971) as u16 & 0x7FFF);
+                        wr16(0x0500_0220 + colour * 2, (seed * 0x0F3D + colour * 0x0B45) as u16 & 0x7FFF);
+                    }
+                });
+            }
+            for seed in 0..2 {
+                run(9, seed, &|seed| {
+                    wr8(0x0203_2B9C, 0);
+                    wr32(0x0203_219C, 0x1000 * seed);
+                });
+            }
+            for seed in 0..2 {
+                run(2, seed, &|seed| {
+                    for colour in 0..16 {
+                        wr16(0x0500_0200 + colour * 2, (seed * 0x1357 + colour * 0x0A53) as u16 & 0x7FFF);
+                    }
+                });
+            }
+            assert!(failures.is_empty(), "{} failures, first: {:#?}", failures.len(), &failures[..failures.len().min(8)]);
         }
 
         #[test]

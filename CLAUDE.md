@@ -10,6 +10,8 @@ Read `DESHIMMING_GUIDE.md` for the full breakdown of which shims stay permanentl
 
 The shim files for game logic are deleted, and the last game logic hidden in the "permanent" files (title menu, demo skip task, title particles, battle camouflage window, pilot ability lookup) is ported. What remains is porting functions that were never shimmed (see "Functions only reached through ROM pointers" and "Challenge mode") and, if wanted, the hand-written functions below.
 
+**TODO (backburner, about 9 KB; compare the existing C with the ROM first, port only what differs):** window shapes (`BuildScaledScanlineWindows`, `BuildPolygonScanlineWindows`, `BuildRotatingSplitScanlineWindows`, `BuildChevronScanlineWindow`, `BuildRotatedWindowSquare`) and `UpdateDisplayWindowRegisters` (3.4 KB, low effort); `TransferSaveBlock` (0.5 KB, protects saves); `BuildScreenTransitionFrame` (1.6 KB); `UpdateSpritesAndBuildOam` and `SortActiveSprites` (2.8 KB, the biggest and most visible); `RunGameStateMachine` (once the missing modes exist); small plumbing (scanline events, HBlank set/clear, deferred callbacks, transfer queue).
+
 **Still hand-written and not compared with the ROM:** the sprite/OAM builder, window shape builders and screen transition frames in `native_overrides.c`, its own `RunGameStateMachine`, and `TransferSaveBlock` in `sram_and_menus.c`. To audit, list the symbols of the shim objects (`nm`) against `source-map.csv`; reading the source misses some.
 
 ### Current Shim Status
@@ -54,7 +56,14 @@ The submodule commit `95e42e3` ("Native", before the ROM comparison tests existe
 The story script commands that stage a battle scene (`events/commands/event_battle_scene_command.h`) and the body-part sprite callbacks of Zero Schneider, Berserk Fury, Strum Fury, RR Pile Bunker, Cannonry Molga and Blitz Tiger (`graphics/zoid_body_callbacks.h`) are compiled and compared against the ROM. So is `EventCombineBattleZoids`, the fusion cutscene.
 
 ### Functions only reached through ROM pointers
-A call-graph check misses these, and a missing one aborts under `ZOIDS_STRICT_CALLBACKS`. To find them, scan the ROM for words equal to `address | 1` of a `source-map.csv` function that the built binary does not define. Still missing (besides audio, serial link and dead code): the story scenes in `events/scenes/` that `EventCallSceneFunction` runs, except `PlayBattleBackgroundScrollScene`.
+A call-graph check misses these, and a missing one aborts under `ZOIDS_STRICT_CALLBACKS`. To find them, scan the ROM for words equal to `address | 1` of a `source-map.csv` function that the built binary does not define. Still missing: audio, serial link and dead code only (the three scene mosaic functions are never referenced by the ROM).
+
+### Story scenes: ported
+All eleven scenes `EventCallSceneFunction` runs (numbers 0-10) are compiled in `events/scenes/`, with their tasks and sprite callbacks (`graphics/update_bobbing_projected_sprite.c`, `update_half_scale_projected_sprite.c`). `scene_common.h` holds what the caption scenes share (perspective camera, caption box, portrait line, scene icon); `scene_unit_hit.h` the icon-speeds-off and Zoid-is-hit part of the Juno copy and destruction scenes. `story_scenes_match_the_rom`, `scene_tasks_match_the_rom` and `projected_sprite_callbacks_match_the_rom` compare them with the ROM through `compare_command_with(scene_update, 0x080A53B0, ...)`.
+- Tasks that a scene starts (camera pacing, streak counter, wave task end) do not run in the test update, so `scene_update` stages their effects (`CAMERA_PACE`, `STREAK_COUNTER`, `WAVE_ENDS_AT`, `PRESS_A`). A new scene that waits on a task's output needs the same.
+- `native_hblank_bg1_scroll_cb` in `bios_shims.c` is the host version of the ROM routine at `0x08000894` that the world map distortion scene copies to IWRAM.
+- Mutation-checked, one survivor: the unit's fall speed (`fall -= 64` in `scene_unit_hit.h`) only runs once the sprite's animation counter at +18 is nonzero, which the test update never advances.
+- Original quirks kept: the defeat scene writes through a destroyed sprite, and reads a sprite slot that may be null (guarded here, the GBA reads BIOS there).
 
 ### Pulse story commands: ported
 `events/commands/` growth offer, level up and effect grant (shared `pulse_event_command.h`) and the armor shop command, compared with the ROM (`pulse_event_commands_match_the_rom`). Event commands that jump (`SeekEventCommand` to a label such as 127 or 128) need that label in a test's script bytes, or the search never ends.
@@ -100,7 +109,7 @@ cargo test
 ```
 - `.cargo/config.toml` sets `ZOIDS_STRICT_CALLBACKS = "1"` by default.
 - Speed: tests build the Rust at `opt-level = 1` and the build script at 2, while the C stays at `-O0` in debug builds (`new_c_build` in `build.rs`) and compiles in parallel. Tests share one GBA memory, so they run one at a time under `ENGINE_LOCK`; a slow comparison can split itself over child processes with `shard_across_processes`.
-- `build.rs` must pass `run_static_porting_checks()` with zero warnings, and all 381 tests (`ppu::tests::*`, `ffi::tests::*`, and `ffi::tests::battle_c::*`) must pass.
+- `build.rs` must pass `run_static_porting_checks()` with zero warnings, and all 384 tests (`ppu::tests::*`, `ffi::tests::*`, and `ffi::tests::battle_c::*`) must pass.
 - `ffi::tests::battle_c::*` (in `src/ffi.rs`) call the ported battle C directly through FFI by `func_08...` alias and poke/read GBA memory at its real fixed addresses (RAM, ROM, sprites). When you port a function, add tests there; a good check is to mutate the C and confirm a test fails (beware equivalent mutants). They `return` early if no ROM is loaded, so a missing `ZoidsLegacy.gba` makes them pass vacuously.
 - Known open question: `AddBattleEffect`'s slot scan can reach index 32 (one past `effects[]`) because it wraps only when `slot > 0x1F`; the C matches the m2c output but is untested for a full table.
 
