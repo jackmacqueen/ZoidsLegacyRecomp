@@ -1097,8 +1097,6 @@ mod tests {
                 fn insert_scanline_event(event_addr: usize);
                 #[link_name = "func_08092D8C"]
                 fn start_task(slot: u8, function: usize);
-                #[link_name = "func_080928CC"]
-                fn queue_deferred_callback(callback: i32, argument: i32) -> usize;
             }
 
             assert_eq!(game_init_at_mode(ptr::null(), 0), 0);
@@ -1120,12 +1118,11 @@ mod tests {
             assert_eq!(call_function_r0(0x0300_7771), 0);
             assert_eq!(native_get_unresolved_callback_count(), 2);
 
-            // Insertion-time validation in InsertScanlineEvent, StartTask, and QueueDeferredCallback
+            // Insertion-time validation in StartTask (the ROM's own scanline event and deferred
+            // callback routines check nothing, and the ports follow them)
             init_scanline_events();
-            insert_scanline_event(0x0000_1234); // out of GBA range
             start_task(1, 0x2800_0000); // out of GBA range
-            assert_eq!(queue_deferred_callback(0x0000_5678u32 as i32, 0), usize::MAX);
-            assert_eq!(native_get_unresolved_callback_count(), 5);
+            assert_eq!(native_get_unresolved_callback_count(), 3);
 
             native_set_strict_callbacks(-1);
             native_reset_unresolved_callback_count();
@@ -14493,6 +14490,8 @@ mod tests {
                 pub fn update_shake();
                 #[link_name = "func_080D0644"]
                 pub fn update_equipment_animation();
+                #[link_name = "func_080CD2DC"]
+                pub fn animation_task();
             }
         }
 
@@ -14561,6 +14560,51 @@ mod tests {
                 assert!(failures.len() < 4, "{failures:#?}");
             }
             assert!(played >= 80, "only {played} battles reached a scene");
+            assert!(failures.is_empty(), "{failures:#?}");
+        }
+
+        unsafe extern "C" fn rom_animation_task() {
+            for address in crate::thumb::STACK_BOTTOM..crate::thumb::STACK_TOP {
+                wr8(address, 0);
+            }
+            crate::thumb::Cpu::call(0x080C_D2DC, &[], &mut TitleHost(battle_update, 0, true));
+        }
+
+        /// The scene's animation task (`RunBattleSceneAnimationUpdates`), which also keeps up
+        /// to eight clouds flying when the scene is the cloud one (setup byte 2 is 0xFD).
+        #[test]
+        fn battle_scene_animation_task_matches_the_rom() {
+            let Some(_guard) = setup() else { return };
+            let mut failures = Vec::new();
+            let (mut played, mut with_clouds) = (0, 0);
+            let pristine = capture_memory();
+            for case in 0..60u32 {
+                restore_memory(&pristine);
+                let mut next = random_from(13_000 + case);
+                stage_menus(case);
+                stage_battle_start(&mut next);
+                if !play_to_scene([0x1300, 0x1300, 0x1300, 0x1320][case as usize % 4], 13_500 + case) {
+                    continue;
+                }
+                played += 1;
+                // into the scene far enough for its animation to be set up
+                let mut keys = Vec::new();
+                while keys.len() < 3000 {
+                    let key = [1, 1, 1, 0, 0x40, 0x80, 2][next(7) as usize];
+                    keys.extend([key, 0, 0]);
+                }
+                *MENU_KEY_SCRIPT.lock().unwrap() = keys;
+                unsafe { battle_mode::native_test_run_for_yields(battle_scene_run::run, 20 + next(80)) };
+                let cloud_scene = case % 3 != 0;
+                wr8(BATTLE_SETUP + 2, if cloud_scene { 0xFD } else { next(0xFD) as u8 });
+                with_clouds += cloud_scene as u32;
+                let yields = 5 + next(60);
+                let run = || unsafe { battle_mode::native_test_run_for_yields(battle_scene_run::animation_task, yields) };
+                let rom = || unsafe { battle_mode::native_test_run_for_yields(rom_animation_task, yields) };
+                failures.extend(compare_runs(battle_update, &run, &rom, &format!("case {case}")));
+                assert!(failures.len() < 4, "{failures:#?}");
+            }
+            assert!(played >= 40 && with_clouds >= 25, "{played} played, {with_clouds} cloud scenes");
             assert!(failures.is_empty(), "{failures:#?}");
         }
 
@@ -14693,6 +14737,226 @@ mod tests {
                 restore_save(&before.1);
             }
             assert!(failures.is_empty(), "{failures:#?}");
+        }
+
+        mod plumbing {
+            unsafe extern "C" {
+                #[link_name = "func_08092558"]
+                pub fn init_hblank_callbacks();
+                #[link_name = "func_08094290"]
+                pub fn set_hblank_callback(index: u8, callback: i32);
+                #[link_name = "func_080942E0"]
+                pub fn clear_hblank_callback(index: u8);
+                #[link_name = "func_080925A4"]
+                pub fn insert_scanline_event(event: u32);
+                #[link_name = "func_08092348"]
+                pub fn arm_scanline_events();
+                #[link_name = "func_0809289C"]
+                pub fn init_deferred_callbacks();
+                #[link_name = "func_080928D0"]
+                pub fn queue_deferred_callback(callback: u32, argument: u32) -> i32;
+                #[link_name = "func_0809290C"]
+                pub fn run_deferred_callbacks();
+                #[link_name = "func_080952AC"]
+                pub fn process_transfer_queue();
+                #[link_name = "func_08094578"]
+                pub fn sort_active_sprites();
+                #[link_name = "func_080ECD60"]
+                pub fn call_function_r1(argument: u32, function: u32) -> i32;
+                #[link_name = "func_080ED098"]
+                pub fn seed_libc_random(seed: i32);
+            }
+        }
+
+        /// The ROM with the host's copy and call helpers.
+        struct PlumbingHost;
+        impl crate::thumb::Host for PlumbingHost {
+            fn call(&mut self, address: u32, args: [u32; 4]) -> Option<u32> {
+                match address {
+                    0x080E_CD2C => { unsafe { bios_cpu_set(args[0] as usize, args[1] as usize, args[2]) }; Some(0) }
+                    0x080E_CD60 => Some(unsafe { plumbing::call_function_r1(args[0], args[1]) } as u32),
+                    // the 64-bit host's copy of the libc seed (the ROM's reads a pointer table)
+                    0x080E_D098 => { unsafe { plumbing::seed_libc_random(args[0] as i32) }; Some(0) }
+                    _ => None,
+                }
+            }
+            fn call_pointer(&mut self, target: u32, _args: [u32; 4]) -> u32 {
+                panic!("a callback at {target:#x}, table {:x?}", (0..9u32).map(|i| (rd32(0x0300_09F0 + i * 16), rd32(0x0300_09F0 + i * 16 + 4), rd32(0x0300_09F0 + i * 16 + 8))).collect::<Vec<_>>())
+            }
+        }
+
+        /// The small pieces of game plumbing the hardware layer used to hand-write: HBlank
+        /// callbacks, scanline events, deferred callbacks, the transfer queue and the sprite sort.
+        #[test]
+        fn game_plumbing_matches_the_rom() {
+            let Some(_guard) = setup() else { return };
+            let start = capture_memory();
+            let noop = 0x0809_2555u32;
+            let mut failures = Vec::new();
+            let mut seen = [0u32; 7];
+            for case in 0..600u32 {
+                restore_memory(&start);
+                let mut next = random_from(31_000 + case);
+                let kind = (case % 7) as usize;
+                // each case: the same step on both sides from one random state
+                let other = 0x0800_0000 + next(0x1000) * 2 + 1;
+                for slot in 0..3 {
+                    wr32(0x0300_0000 + slot * 4, if next(3) == 0 { other } else { noop });
+                }
+                wr16(0x0400_0200, next(0x10000) as u16);
+                wr16(0x0400_0004, next(0x10000) as u16);
+                let (args, name): ([u32; 2], &str);
+                // scanline events: a random list built by the ROM's own inserts is not needed;
+                // random events in EWRAM are linked through the real routine on both sides
+                let events: Vec<u32> = (0..next(5)).map(|i| 0x0200_8000 + i * 16).collect();
+                for &event in &events {
+                    wr8(event, next(6) as u8);
+                    wr32(event + 4, 0x0809_2555);
+                    wr32(event + 8, 0xFFFF_FFFF);
+                    wr32(event + 12, 0xFFFF_FFFF);
+                }
+                let chain = events.len() as u32;
+                if chain > 0 && next(3) != 0 {
+                    // a consistent list: events sorted by scanline, linked back to front
+                    let mut sorted = events.clone();
+                    sorted.sort_by_key(|&e| rd8(e));
+                    if next(2) == 0 {
+                        sorted.reverse();
+                    }
+                    for (i, &event) in sorted.iter().enumerate() {
+                        wr32(event + 12, if i == 0 { 0xFFFF_FFFF } else { sorted[i - 1] });
+                        wr32(event + 8, if i + 1 == sorted.len() { 0xFFFF_FFFF } else { sorted[i + 1] });
+                    }
+                    wr32(0x0300_0880, if next(2) == 0 { *sorted.last().unwrap() } else { sorted[0] });
+                } else {
+                    wr32(0x0300_0880, if chain > 0 && next(2) == 0 { events[0] } else { 0xFFFF_FFFF });
+                }
+                wr32(0x0300_0884, 0xFFFF_FFFF);
+                wr8(0x0300_0888, next(2) as u8);
+                let extra = 0x0200_8100u32;
+                wr8(extra, next(7) as u8);
+                wr32(extra + 4, 0x0809_2555);
+                // deferred callbacks
+                unsafe { plumbing::init_deferred_callbacks() };
+                // (the table is garbage before the ROM's own initialiser runs in kind 6)
+                for i in 0..9u32 {
+                    if next(2) == 0 {
+                        let base = 0x0300_09F0 + i * 16;
+                        wr32(base + 4, [0x0809_2555, 0x080E_D099, 0xFFFF_FFFF][next(3) as usize]);
+                        wr32(base + 8, next(1000));
+                        wr8(base + 12, next(3) as u8);
+                    }
+                }
+                // the transfer queue: sources and destinations stay in memory the copy may touch
+                for i in 0..16u32 {
+                    let at = 0x0300_5DE8 + i * 16;
+                    let flags = next(4);
+                    wr32(at, flags);
+                    wr32(at + 4, 0x0201_0000 + next(0x800) * 2);
+                    wr32(at + 8, [0x0600_4000 + next(0x400) * 2, 0x0202_0000 + next(0x400) * 2][next(2) as usize]);
+                    wr16(at + 12, 1 + next(40) as u16);
+                    wr16(at + 14, if flags & 2 != 0 { next(7) as u16 } else { 0 });
+                }
+                for byte in 0x0201_0000u32..0x0201_2000 {
+                    wr8(byte, next(256) as u8);
+                }
+                // the sprite pool: flags that decide the order, y values that tie
+                for i in 0..128u32 {
+                    let at = 0x0300_3FE4 + i * 56;
+                    let mut flags = next(1 << 20);
+                    flags = (flags & !0xC0 & !0x300 & !1 & !0x40000) | (next(4) << 6) | (next(4) << 8) | (next(3).min(1)) | (next(2) << 18);
+                    if next(5) == 0 {
+                        flags &= !1;
+                    }
+                    wr32(at, flags);
+                    wr16(at + 6, next(6) as u16);
+                }
+                for i in 0..128u32 {
+                    wr32(0x0300_5BE4 + i * 4, next(0xFFFF_FFFF));
+                }
+                wr8(0x0300_5DE4, next(256) as u8);
+                match kind {
+                    0 => {
+                        name = "set hblank callback";
+                        let (index, callback) = (next(5) as u8, next(0x1000_0000) as i32);
+                        args = [index as u32, callback as u32];
+                    }
+                    1 => {
+                        name = "clear hblank callback";
+                        args = [next(5), 0];
+                    }
+                    2 => {
+                        name = "insert scanline event";
+                        args = [extra, 0];
+                    }
+                    3 => {
+                        name = "arm scanline events";
+                        args = [0, 0];
+                    }
+                    4 => {
+                        name = "deferred callbacks";
+                        args = [[0x0809_2555, 0x080E_D099, 0x0809_2555][next(3) as usize], next(1000)];
+                    }
+                    5 => {
+                        name = "transfer queue and sprite sort";
+                        args = [0, 0];
+                    }
+                    _ => {
+                        name = "initialisers";
+                        for byte in 0x0300_09F0..0x0300_0A80u32 {
+                            wr8(byte, next(256) as u8);
+                        }
+                        args = [0, 0];
+                    }
+                }
+                seen[kind] += 1;
+                let before = capture_memory();
+                let c_result = unsafe {
+                    match kind {
+                        0 => { plumbing::set_hblank_callback(args[0] as u8, args[1] as i32); 0 }
+                        1 => { plumbing::clear_hblank_callback(args[0] as u8); 0 }
+                        2 => { plumbing::insert_scanline_event(args[0]); 0 }
+                        3 => { plumbing::arm_scanline_events(); 0 }
+                        4 => {
+                            let queued = plumbing::queue_deferred_callback(args[0], args[1]);
+                            plumbing::run_deferred_callbacks();
+                            queued
+                        }
+                        5 => { plumbing::process_transfer_queue(); plumbing::sort_active_sprites(); 0 }
+                        _ => { plumbing::init_hblank_callbacks(); plumbing::init_deferred_callbacks(); 0 }
+                    }
+                };
+                let after_c = capture_memory();
+                restore_memory(&before);
+                let mut host = PlumbingHost;
+                let rom_result = match kind {
+                    0 => { crate::thumb::Cpu::call(0x0809_4290, &[args[0], args[1]], &mut host); 0 }
+                    1 => { crate::thumb::Cpu::call(0x0809_42E0, &[args[0]], &mut host); 0 }
+                    2 => { crate::thumb::Cpu::call(0x0809_25A4, &[args[0]], &mut host); 0 }
+                    3 => { crate::thumb::Cpu::call(0x0809_2348, &[], &mut host); 0 }
+                    4 => {
+                        let queued = crate::thumb::Cpu::call(0x0809_28D0, &[args[0], args[1]], &mut host) as i32;
+                        crate::thumb::Cpu::call(0x0809_290C, &[], &mut host);
+                        queued
+                    }
+                    5 => {
+                        crate::thumb::Cpu::call(0x0809_52AC, &[], &mut host);
+                        crate::thumb::Cpu::call(0x0809_4578, &[], &mut host);
+                        0
+                    }
+                    _ => {
+                        crate::thumb::Cpu::call(0x0809_2558, &[], &mut host);
+                        crate::thumb::Cpu::call(0x0809_289C, &[], &mut host);
+                        0
+                    }
+                };
+                let after_rom = capture_memory();
+                if c_result != rom_result || first_difference(&after_c, &after_rom).is_some() {
+                    failures.push(format!("case {case} ({name}) args {args:x?}: C {c_result}, ROM {rom_result}, {:?}", first_difference(&after_c, &after_rom)));
+                }
+            }
+            assert!(seen.iter().all(|&n| n > 50), "{seen:?}");
+            assert!(failures.is_empty(), "{} failures: {:#?}", failures.len(), &failures[..failures.len().min(8)]);
         }
 
         mod audio_engine {
