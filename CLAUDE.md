@@ -53,6 +53,8 @@ The shim files for game logic are deleted, and the last game logic hidden in the
 - For ROM comparison of code that waits, `native_test_set_yield_hook` (`task_scheduler.c`) runs an update on each yield outside a task; `RomHost` does the same for the ROM side.
 - `ProjectCameraPoint` returns `0x08093E61` for a point it cannot project, because the ROM returns a leftover return address there and callers use it as a scale.
 
+- **`RunBattleScene` is compared with the ROM as a whole:** `battle_scene_matches_the_rom` plays 120 battles to the point they leave for a scene (action scene kind 0 and item scene kind 1, either side acting), then runs `RunBattleScene` (`0x080CD6D8`) on both sides with A-heavy random keys for up to 1500 waits, comparing all memory every wait. The update runs one frame of the scene's animation task (`UpdateBattleAnimation`, camera, scanline window, shake, equipment animation) because tasks do not run in tests. Mutation-checked: sounds, phase hand-offs and most yields are caught. Survivors that cannot differ here: the yield's frame count (a yield outside a task is one update whatever its argument), the settle loops that need a steady window or a running shake, the equipment animation B-skip wait, the portrait fade wait (needs particular blend registers), the link send wait, and the combo-blocker effect branch (35/27) of `ChooseBattleSceneFirstAction`. Clouds (scene kind 2) are not simulated on either side.
+
 ### Battle rewards: ported
 `battle/process_battle_outcome_and_rewards.c` returns the party to storage and handles victory (money, experience, Zoid data, cores, equipment, level ups including Pulse and manual point dividing), defeat and retreat. `battle_rewards_match_the_rom` compares it with the ROM at every wait; the ROM side's window, text and sprite calls go to the host's functions (`Host::call_with_stack` in `thumb.rs` reads their stack arguments), so any difference is in what was asked for.
 
@@ -130,7 +132,7 @@ cargo test
 ```
 - `.cargo/config.toml` sets `ZOIDS_STRICT_CALLBACKS = "1"` by default.
 - Speed: tests build the Rust at `opt-level = 1` and the build script at 2, while the C stays at `-O0` in debug builds (`new_c_build` in `build.rs`) and compiles in parallel. Tests share one GBA memory, so they run one at a time under `ENGINE_LOCK`; a slow comparison can split itself over child processes with `shard_across_processes`.
-- `build.rs` must pass `run_static_porting_checks()` with zero warnings, and all 393 tests (`ppu::tests::*`, `ffi::tests::*`, and `ffi::tests::battle_c::*`) must pass.
+- `build.rs` must pass `run_static_porting_checks()` with zero warnings, and all 394 tests (`ppu::tests::*`, `ffi::tests::*`, and `ffi::tests::battle_c::*`) must pass.
 - `ffi::tests::battle_c::*` (in `src/ffi.rs`) call the ported battle C directly through FFI by `func_08...` alias and poke/read GBA memory at its real fixed addresses (RAM, ROM, sprites). When you port a function, add tests there; a good check is to mutate the C and confirm a test fails (beware equivalent mutants). They `return` early if no ROM is loaded, so a missing `ZoidsLegacy.gba` makes them pass vacuously.
 - Known open question: `AddBattleEffect`'s slot scan can reach index 32 (one past `effects[]`) because it wraps only when `slot > 0x1F`; the C matches the m2c output but is untested for a full table.
 

@@ -14474,6 +14474,91 @@ mod tests {
             0x3010, 0x3100, 0x3200, 0x3300, 0x3400, 0x3500, 0x3600, 0x4000, 0x5000, 0x6000, 0x7000, 0x9000, 0x6000, 0x6000,
         ];
 
+        mod battle_scene_run {
+            unsafe extern "C" {
+                #[link_name = "func_080CD6D8"]
+                pub fn run();
+                #[link_name = "func_080D1B78"]
+                pub fn update_animation();
+                #[link_name = "func_080D12DC"]
+                pub fn update_camera();
+                #[link_name = "func_080D1E58"]
+                pub fn update_window();
+                #[link_name = "func_080D2244"]
+                pub fn update_shake();
+                #[link_name = "func_080D0644"]
+                pub fn update_equipment_animation();
+            }
+        }
+
+        /// A frame of the scene: what its animation task does each time it wakes, then the usual update.
+        extern "C" fn battle_scene_update() {
+            unsafe {
+                battle_scene_run::update_animation();
+                battle_scene_run::update_camera();
+                battle_scene_run::update_window();
+                battle_scene_run::update_shake();
+                battle_scene_run::update_equipment_animation();
+            }
+            battle_update();
+        }
+
+        unsafe extern "C" fn rom_battle_scene() {
+            for address in crate::thumb::STACK_BOTTOM..crate::thumb::STACK_TOP {
+                wr8(address, 0);
+            }
+            crate::thumb::Cpu::call(0x080C_D6D8, &[], &mut TitleHost(battle_scene_update, 0, true));
+        }
+
+        /// Plays a battle to the moment it leaves for a scene: the phase that starts it is
+        /// jumped into, and the battle run until it returns with the scene's game mode.
+        fn play_to_scene(phase: u32, seed: u32) -> bool {
+            if !play_to_main_menu() {
+                return false;
+            }
+            jump_to_phase(phase, seed);
+            *MENU_KEY_SCRIPT.lock().unwrap() = vec![0; 4000];
+            UPDATE_TRACE.lock().unwrap().clear();
+            unsafe {
+                reward_ui::native_test_set_yield_hook(Some(battle_update));
+                battle_mode::native_test_run_for_yields(battle_mode::run, 800);
+                reward_ui::native_test_set_yield_hook(None);
+            }
+            UPDATE_TRACE.lock().unwrap().clear();
+            rd32(0x0202_1690) == 10
+        }
+
+        #[test]
+        fn battle_scene_matches_the_rom() {
+            let Some(_guard) = setup() else { return };
+            let mut failures = Vec::new();
+            let mut played = 0;
+            let pristine = capture_memory();
+            for case in 0..120u32 {
+                restore_memory(&pristine);
+                let mut next = random_from(12_000 + case);
+                stage_menus(case);
+                stage_battle_start(&mut next);
+                if !play_to_scene([0x1300, 0x1300, 0x1300, 0x1320][case as usize % 4], 12_500 + case) {
+                    continue;
+                }
+                played += 1;
+                // mostly A, to pick the weapons and targets and play the attack out
+                let mut keys = Vec::new();
+                while keys.len() < 3000 {
+                    let key = [1, 1, 1, 1, 1, 0, 0x40, 0x80, 0x10, 0x20, 0x100, 0x200, 2][next(13) as usize];
+                    keys.extend([key, 0, 0]);
+                }
+                *MENU_KEY_SCRIPT.lock().unwrap() = keys;
+                let run = || unsafe { battle_mode::native_test_run_for_yields(battle_scene_run::run, 1500) };
+                let rom = || unsafe { battle_mode::native_test_run_for_yields(rom_battle_scene, 1500) };
+                failures.extend(compare_runs(battle_scene_update, &run, &rom, &format!("case {case}")));
+                assert!(failures.len() < 4, "{failures:#?}");
+            }
+            assert!(played >= 80, "only {played} battles reached a scene");
+            assert!(failures.is_empty(), "{failures:#?}");
+        }
+
         #[test]
         fn battle_mode_matches_the_rom() {
             let Some(_guard) = setup() else { return };
