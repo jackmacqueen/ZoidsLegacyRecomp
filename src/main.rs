@@ -391,6 +391,9 @@ impl Perf {
         }
         self.last_start = Some(started);
         let ms = [tick, ppu, present, started.elapsed()].map(|d| d.as_secs_f64() * 1000.0);
+        if ms[3] > 20.0 {
+            eprintln!("[spike] frame took {:.1} ms: game {:.1}, ppu {:.1}, upload+present {:.1}", ms[3], ms[0], ms[1], ms[2]);
+        }
         for i in 0..4 {
             self.sums[i] += ms[i];
             self.worst[i] = self.worst[i].max(ms[i]);
