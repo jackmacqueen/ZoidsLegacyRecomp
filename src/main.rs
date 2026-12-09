@@ -118,6 +118,9 @@ struct GpuState {
     render_pipeline: wgpu::RenderPipeline,
     bind_group: wgpu::BindGroup,
     rgba_buf: Vec<u8>,
+    /// How long the last frame took to draw (software PPU) and to upload and present.
+    last_ppu: Duration,
+    last_present: Duration,
 }
 
 impl GpuState {
@@ -272,6 +275,8 @@ impl GpuState {
             render_pipeline,
             bind_group,
             rgba_buf: vec![0u8; (GBA_WIDTH * GBA_HEIGHT * 4) as usize],
+            last_ppu: Duration::ZERO,
+            last_present: Duration::ZERO,
         }
     }
 
@@ -284,6 +289,7 @@ impl GpuState {
     }
 
     fn render(&mut self) {
+        let started = Instant::now();
         ppu::render_frame_with_scanlines(
             ffi::io(),
             ffi::palette(),
@@ -294,6 +300,8 @@ impl GpuState {
             ffi::scanline_states(),
             &mut self.rgba_buf,
         );
+        self.last_ppu = started.elapsed();
+        let uploading = Instant::now();
         self.queue.write_texture(
             wgpu::TexelCopyTextureInfo {
                 texture: &self.screen_texture,
@@ -354,6 +362,94 @@ impl GpuState {
 
         self.queue.submit(std::iter::once(encoder.finish()));
         frame.present();
+        self.last_present = uploading.elapsed();
+    }
+}
+
+/// Frame timing, printed every 120 frames when ZOIDS_PERF is set: where the time goes, and how
+/// evenly frames arrive (the game should see one every 16.74 ms).
+struct Perf {
+    enabled: bool,
+    last_start: Option<Instant>,
+    count: u32,
+    sums: [f64; 4],
+    worst: [f64; 4],
+    gaps: Vec<f64>,
+}
+
+impl Perf {
+    fn new() -> Self {
+        Perf { enabled: std::env::var_os("ZOIDS_PERF").is_some(), last_start: None, count: 0, sums: [0.0; 4], worst: [0.0; 4], gaps: Vec::new() }
+    }
+
+    fn frame(&mut self, started: Instant, tick: Duration, ppu: Duration, present: Duration) {
+        if !self.enabled {
+            return;
+        }
+        if let Some(last) = self.last_start {
+            self.gaps.push(started.duration_since(last).as_secs_f64() * 1000.0);
+        }
+        self.last_start = Some(started);
+        let ms = [tick, ppu, present, started.elapsed()].map(|d| d.as_secs_f64() * 1000.0);
+        for i in 0..4 {
+            self.sums[i] += ms[i];
+            self.worst[i] = self.worst[i].max(ms[i]);
+        }
+        self.count += 1;
+        if self.count == 120 {
+            let n = self.count as f64;
+            let late = self.gaps.iter().filter(|&&g| g > 20.0).count();
+            let (min, max) = self.gaps.iter().fold((f64::MAX, 0.0f64), |(a, b), &g| (a.min(g), b.max(g)));
+            eprintln!(
+                "[perf] per frame (avg/worst ms): game {:.2}/{:.2}, ppu {:.2}/{:.2}, upload+present {:.2}/{:.2}, total {:.2}/{:.2}; gap between frames {:.1}..{:.1}, {} over 20 ms",
+                self.sums[0] / n, self.worst[0], self.sums[1] / n, self.worst[1], self.sums[2] / n, self.worst[2], self.sums[3] / n, self.worst[3], min, max, late
+            );
+            *self = Perf { enabled: true, ..Perf::new() };
+        }
+    }
+}
+
+/// When the game should step. On a display close to the GBA's own refresh rate the game takes one
+/// step per displayed frame (the vsync keeps it even, and the sound follows); otherwise steps are
+/// due by elapsed time, so the game runs at its real speed whatever the display does.
+struct Pacer {
+    locked: bool,
+    epoch: Instant,
+    done: u64,
+}
+
+impl Pacer {
+    fn new() -> Self {
+        Pacer { locked: false, epoch: Instant::now(), done: 0 }
+    }
+
+    /// Chooses the mode from the display's refresh rate (millihertz), if it is known.
+    fn set_display(&mut self, millihertz: Option<u32>) {
+        let gba = 1.0 / GBA_FRAME_DURATION.as_secs_f64();
+        self.locked = millihertz.is_some_and(|m| (m as f64 / 1000.0 / gba - 1.0).abs() < 0.02);
+        self.epoch = Instant::now();
+        self.done = 0;
+        eprintln!(
+            "[pacing] display {:?} mHz: {}",
+            millihertz,
+            if self.locked { "one game step per displayed frame" } else { "game steps by elapsed time" }
+        );
+    }
+
+    fn steps_due(&mut self, now: Instant) -> u32 {
+        if self.locked {
+            return 1;
+        }
+        let due = (now.duration_since(self.epoch).as_secs_f64() / GBA_FRAME_DURATION.as_secs_f64()) as u64;
+        if due > self.done + 6 {
+            // far behind (a stall, or the window was hidden): carry on from here
+            self.epoch = now;
+            self.done = 1;
+            return 1;
+        }
+        let steps = due.saturating_sub(self.done);
+        self.done += steps;
+        steps as u32
     }
 }
 
@@ -363,6 +459,8 @@ struct App {
     input: GbaInput,
     next_frame_time: Instant,
     frame_count: u64,
+    perf: Perf,
+    pacer: Pacer,
 }
 
 impl App {
@@ -373,6 +471,8 @@ impl App {
             input: GbaInput::default(),
             next_frame_time: Instant::now(),
             frame_count: 0,
+            perf: Perf::new(),
+            pacer: Pacer::new(),
         }
     }
 
@@ -408,6 +508,7 @@ impl ApplicationHandler for App {
                     .expect("Failed to create window"),
             );
             let gpu = GpuState::new(window.clone());
+            self.pacer.set_display(window.current_monitor().and_then(|m| m.refresh_rate_millihertz()));
             self.window = Some(window);
             self.gpu = Some(gpu);
             self.next_frame_time = Instant::now();
@@ -441,9 +542,14 @@ impl ApplicationHandler for App {
                 }
             }
             WindowEvent::RedrawRequested => {
-                self.tick_game();
+                let started = Instant::now();
+                for _ in 0..self.pacer.steps_due(started) {
+                    self.tick_game();
+                }
+                let ticked = started.elapsed();
                 if let Some(gpu) = &mut self.gpu {
                     gpu.render();
+                    self.perf.frame(started, ticked, gpu.last_ppu, gpu.last_present);
                 }
             }
             _ => {}
@@ -451,15 +557,15 @@ impl ApplicationHandler for App {
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        // the swap chain waits for the display's vsync, which sets the pace; this only stops a
+        // surface that does not wait from drawing as fast as it can
         let now = Instant::now();
-        if now >= self.next_frame_time {
+        let earliest = self.next_frame_time;
+        if now >= earliest {
             if let Some(window) = &self.window {
                 window.request_redraw();
             }
-            self.next_frame_time += GBA_FRAME_DURATION;
-            if self.next_frame_time < now {
-                self.next_frame_time = now + GBA_FRAME_DURATION;
-            }
+            self.next_frame_time = now + Duration::from_millis(4);
         }
         event_loop.set_control_flow(ControlFlow::WaitUntil(self.next_frame_time));
     }

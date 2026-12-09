@@ -133,7 +133,7 @@ cargo test
 ```
 - `.cargo/config.toml` sets `ZOIDS_STRICT_CALLBACKS = "1"` by default.
 - Speed: tests build the Rust at `opt-level = 1` and the build script at 2, while the C stays at `-O0` in debug builds (`new_c_build` in `build.rs`) and compiles in parallel. Tests share one GBA memory, so they run one at a time under `ENGINE_LOCK`; a slow comparison can split itself over child processes with `shard_across_processes`.
-- `build.rs` must pass `run_static_porting_checks()` with zero warnings, and all 409 tests (`ppu::tests::*`, `ffi::tests::*`, and `ffi::tests::battle_c::*`) must pass.
+- `build.rs` must pass `run_static_porting_checks()` with zero warnings, and all 411 tests (`ppu::tests::*`, `ffi::tests::*`, and `ffi::tests::battle_c::*`) must pass.
 - `ffi::tests::battle_c::*` (in `src/ffi.rs`) call the ported battle C directly through FFI by `func_08...` alias and poke/read GBA memory at its real fixed addresses (RAM, ROM, sprites). When you port a function, add tests there; a good check is to mutate the C and confirm a test fails (beware equivalent mutants). They `return` early if no ROM is loaded, so a missing `ZoidsLegacy.gba` makes them pass vacuously.
 - Known open question: `AddBattleEffect`'s slot scan can reach index 32 (one past `effects[]`) because it wraps only when `slot > 0x1F`; the C matches the m2c output but is untested for a full table.
 
@@ -158,3 +158,9 @@ The game copies a few ARM routines into IWRAM and calls them there; the host pro
 
 ### Test RNG hook
 `native_test_set_rng_script(values, count)` (in `bios_shims.c`) makes the IWRAM RNG return scripted values in order, then fall back to the LCG. Use it in `battle_c` tests to make rolls deterministic; `native_test_rng_script_remaining()` shows how many were unused, which checks that no random numbers are spent on a path.
+
+### Frame pacing and performance
+- `[profile.dev]` is optimised (`opt-level = 2`, dependencies 3): unoptimised, the software PPU took ~10 ms a frame with spikes past 16.7 ms, the main cause of stutter. It now takes 2-4 ms.
+- `ZOIDS_PERF=1` prints per-frame timings every 120 frames (game, PPU, upload+present, gaps between frames).
+- `Pacer` in `main.rs` steps the game by elapsed time (or one step per frame on a ~60 Hz display whose rate winit reports), so a late frame no longer slows the game or the sound. Audio keeps a 50 ms cushion and adjusts its rate by at most 1% to hold it (`Playback` in `audio.rs`).
+- Remaining spikes (30-80 ms) were inside `present` (swap chain / compositor on Intel + Wayland), not in the game.

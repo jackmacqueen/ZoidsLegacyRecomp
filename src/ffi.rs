@@ -15049,13 +15049,14 @@ mod tests {
         fn songs_drive_the_psg_channels() {
             use std::sync::Mutex;
             static APU: Mutex<Option<crate::apu::Apu>> = Mutex::new(None);
+            extern "C" fn ignore(_: u32, _: u32) {}
             extern "C" fn write(address: u32, value: u32) {
                 if let Some(apu) = APU.lock().unwrap().as_mut() {
                     apu.write(address, value as u8);
                 }
             }
             unsafe extern "C" {
-                fn native_set_register_sink(sink: Option<extern "C" fn(u32, u32)>);
+                fn native_set_register_sink(sink: extern "C" fn(u32, u32));
             }
             let Some(_guard) = setup() else { return };
             unsafe { audio_engine::native_test_set_silent_audio(0) };
@@ -15073,7 +15074,7 @@ mod tests {
                     APU.lock().unwrap().as_mut().unwrap().write(0x0400_0000 + register, value);
                 }
                 unsafe {
-                    native_set_register_sink(Some(write));
+                    native_set_register_sink(write);
                     audio_engine::play_song(song as i32);
                 }
                 let (spf, rate) = (rd32(0x0300_6B30 + 16) as usize, rd32(0x0300_6B30 + 20) as f32);
@@ -15090,7 +15091,7 @@ mod tests {
                 with_sound += (peak > 0.02) as u32;
                 loudest = loudest.max(peak);
             }
-            unsafe { native_set_register_sink(None) };
+            unsafe { native_set_register_sink(ignore) };
             *APU.lock().unwrap() = None;
             restore_audio_state(&start);
             eprintln!("{with_sound} of {} songs drive the PSG channels, loudest {loudest}", songs.len().div_ceil(3));

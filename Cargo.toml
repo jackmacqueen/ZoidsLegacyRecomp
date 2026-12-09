@@ -20,6 +20,14 @@ cc = { version = "1.2", features = ["parallel"] }
 [profile.test]
 opt-level = 1
 
+# `cargo run` (the dev profile) draws every frame with the software PPU in Rust: unoptimised
+# that takes ~10 ms with spikes past the 16.7 ms frame. The game's C stays at -O0 in debug builds.
+[profile.dev]
+opt-level = 2
+
+[profile.dev.package."*"]
+opt-level = 3
+
 # build.rs rewrites and scans a thousand C files, so optimise it too.
 [profile.dev.build-override]
 opt-level = 2
