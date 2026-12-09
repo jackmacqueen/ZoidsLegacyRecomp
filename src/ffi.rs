@@ -10213,9 +10213,25 @@ mod tests {
         /// Memory after each update a long running function waited for.
         static UPDATE_TRACE: std::sync::Mutex<Vec<(u64, u64)>> = std::sync::Mutex::new(Vec::new());
 
+        /// A wait whose whole memory image is kept, to say what differs there.
+        static SNAPSHOT_AT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(usize::MAX);
+        static SNAPSHOT: std::sync::Mutex<Option<Vec<u8>>> = std::sync::Mutex::new(None);
+        /// Screens that insert a scanline event kept on their stack: its address differs per side.
+        static STACK_SCANLINE_EVENT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
         fn trace_update() {
             use std::hash::{Hash, Hasher};
-            let image = capture_memory();
+            let mut image = capture_memory();
+            if STACK_SCANLINE_EVENT.load(std::sync::atomic::Ordering::Relaxed) {
+                // the head of the scanline event list points at an event on the stack
+                let head = 0x4_0000 + 0x880;
+                if image[head..head + 4] != [0xFF; 4] {
+                    image[head..head + 4].fill(0);
+                }
+            }
+            if UPDATE_TRACE.lock().unwrap().len() == SNAPSHOT_AT.load(std::sync::atomic::Ordering::Relaxed) {
+                *SNAPSHOT.lock().unwrap() = Some(image.clone());
+            }
             let mut hash = std::collections::hash_map::DefaultHasher::new();
             image.hash(&mut hash);
             let songs = unsafe { (native_test_song_count() as u64) << 32 | native_test_last_song() as u32 as u64 };
@@ -10704,7 +10720,31 @@ mod tests {
             if first.is_none() && traces[0].len() == traces[1].len() && difference.is_none() {
                 return None;
             }
-            Some(format!("{what}: first differing wait {first:?} of {}/{}, end {difference:?}", traces[0].len(), traces[1].len()))
+            // run both again, keeping the image at the first wait that differs
+            let mut at_wait = None;
+            if let Some(wait) = first {
+                SNAPSHOT_AT.store(wait, std::sync::atomic::Ordering::Relaxed);
+                let mut images = Vec::new();
+                for rom in [false, true] {
+                    restore_memory(&start);
+                    ROM_SIDE.store(rom, std::sync::atomic::Ordering::Relaxed);
+                    unsafe { native_test_reset_song_log() };
+                    script(&rolls);
+                    UPDATE_TRACE.lock().unwrap().clear();
+                    *SNAPSHOT.lock().unwrap() = None;
+                    unsafe { reward_ui::native_test_set_yield_hook(Some(update)) };
+                    on_game_stack(&|| if rom { rom_run() } else { c() });
+                    unsafe { reward_ui::native_test_set_yield_hook(None) };
+                    images.push(SNAPSHOT.lock().unwrap().take());
+                }
+                SNAPSHOT_AT.store(usize::MAX, std::sync::atomic::Ordering::Relaxed);
+                script(&[]);
+                if let (Some(a), Some(b)) = (&images[0], &images[1]) {
+                    at_wait = first_difference(a, b);
+                }
+            }
+            restore_memory(&ends[0]);
+            Some(format!("{what}: first differing wait {first:?} of {}/{}, there {at_wait:?}, end {difference:?}", traces[0].len(), traces[1].len()))
         }
 
         fn compare_command(rom_address: u32, c: EventCommand, bytes: &[u8], what: &str) -> Option<String> {
@@ -13948,6 +13988,145 @@ mod tests {
             fn func_080C2518() -> u8;
             fn func_080B35D4(from_event: u8);
             fn func_080B571C();
+        }
+
+        mod database_screens {
+            unsafe extern "C" {
+                #[link_name = "func_080E3CE0"]
+                pub fn menu();
+                #[link_name = "func_080E39C8"]
+                pub fn equipment();
+                #[link_name = "func_080E364C"]
+                pub fn characters(list: u32);
+                #[link_name = "func_080E2F70"]
+                pub fn zoids(list: u32);
+                #[link_name = "func_080E3EA0"]
+                pub fn database();
+            }
+        }
+
+        /// A menu frame; a screen transition ends a few frames after it starts.
+        extern "C" fn database_update() {
+            menu_update();
+            if UPDATE_TRACE.lock().unwrap().len() % 5 == 0 {
+                wr8(0x0300_5F70, 0);
+            }
+        }
+
+        /// The menu host, with the task starts the Zoid page makes.
+        struct DatabaseHost;
+        impl crate::thumb::Host for DatabaseHost {
+            fn call(&mut self, address: u32, args: [u32; 4]) -> Option<u32> {
+                match address {
+                    0x0809_2D8C => unsafe { ending_modes::start_task(args[0] as u8, args[1] as usize) },
+                    0x0809_2E0C => unsafe { ending_modes::stop_task(args[0] as u8) },
+                    0x080E_D17C => database_update(),
+                    _ => return MenuHost.call(address, args),
+                }
+                Some(0)
+            }
+            fn call_with_stack(&mut self, address: u32, args: [u32; 4], sp: u32) -> Option<u32> {
+                match address {
+                    0x0809_2D8C | 0x0809_2E0C | 0x080E_D17C => self.call(address, args),
+                    _ => MenuHost.call_with_stack(address, args, sp),
+                }
+            }
+            fn call_pointer(&mut self, target: u32, args: [u32; 4]) -> u32 {
+                RomHost.call_pointer(target, args)
+            }
+        }
+
+        /// What the player has seen, at random, and a list of each kind to open.
+        fn stage_database(next: &mut impl FnMut(u32) -> u32, density: u32) {
+            for word in 0..14 {
+                let mut bits = 0u32;
+                for bit in 0..32 {
+                    if next(100) < density {
+                        bits |= 1 << bit;
+                    }
+                }
+                wr32(0x0202_17B4 + word * 4, bits);
+            }
+            wr32(0x0202_1690, 15);
+            wr8(0x0203_2E5C, next(2) as u8);
+        }
+
+        fn compare_database(address: u32, argument: Option<u32>, what: &str) -> Option<String> {
+            let args: Vec<u32> = argument.into_iter().collect();
+            let c = || unsafe {
+                match address {
+                    0x080E_3CE0 => database_screens::menu(),
+                    0x080E_39C8 => database_screens::equipment(),
+                    0x080E_364C => database_screens::characters(args[0]),
+                    0x080E_2F70 => database_screens::zoids(args[0]),
+                    _ => database_screens::database(),
+                }
+            };
+            let rom = || {
+                crate::thumb::Cpu::call(address, &args, &mut DatabaseHost);
+            };
+            compare_runs(database_update, &c, &rom, what)
+        }
+
+        #[test]
+        fn database_screens_match_the_rom() {
+            let Some(_guard) = setup() else { return };
+            let mut failures = Vec::new();
+            STACK_SCANLINE_EVENT.store(true, std::sync::atomic::Ordering::Relaxed);
+            for case in 0..240u32 {
+                let mut next = random_from(7000 + case);
+                stage_menus(case);
+                stage_database(&mut next, [3, 30, 70, 100][(case % 4) as usize]);
+                random_keys(&mut next);
+                if case % 6 >= 4 {
+                    // walk down the menus: a kind, a category, a page, then look around
+                    let mut keys = vec![0u16; 4];
+                    for _ in 0..3 {
+                        keys.extend(std::iter::repeat([0x80u16, 0, 0]).take(next(8) as usize).flatten());
+                        keys.extend([1, 0, 0, 0, 0, 0, 0, 0]);
+                        if next(4) == 0 {
+                            keys.extend([2, 0, 0, 0, 0, 0]);
+                        }
+                    }
+                    for _ in 0..next(8) {
+                        keys.extend([[0x10u16, 0x20, 0x40, 0x80, 0x100][next(5) as usize], 0, 0]);
+                    }
+                    keys.extend(MENU_KEY_SCRIPT.lock().unwrap().iter().copied());
+                    *MENU_KEY_SCRIPT.lock().unwrap() = keys;
+                }
+                // enough backing out to leave from any depth
+                MENU_KEY_SCRIPT.lock().unwrap().extend(std::iter::repeat([2u16, 0, 0]).take(60).flatten());
+                // the battle animation flag is set before the Zoid page clears it
+                wr8(0x0203_3F36, 1);
+                // sprite animations advance a step each frame
+                wr8(0x0300_0075, 1);
+                // the lists the top menu opens: Zoids by category and page, characters likewise
+                let pick = |next: &mut dyn FnMut(u32) -> u32, base: u32, categories: u32, category_bytes: u32, lists: u32, list_bytes: u32| loop {
+                    let list = base + next(categories) * category_bytes + next(lists) * list_bytes;
+                    if rd8(list) > 0 {
+                        break list;
+                    }
+                };
+                let zoid_list = pick(&mut next, 0x087A_3A64, 3, 176, 16, 11);
+                let character_list = pick(&mut next, 0x087A_3D24, 7, 36, 3, 12);
+                for list in [zoid_list, character_list] {
+                    // at least one the player has seen
+                    let id = u32::from(rd8(list + 1 + next(u32::from(rd8(list)))));
+                    let base = if list == zoid_list { 0x0202_17B4 } else { 0x0202_17C8 };
+                    wr32(base + (id / 32) * 4, rd32(base + (id / 32) * 4) | 1 << (id % 32));
+                }
+                let (address, argument) = match case % 6 {
+                    0 => (0x080E_3CE0, None),
+                    1 => (0x080E_39C8, None),
+                    2 => (0x080E_364C, Some(character_list)),
+                    3 => (0x080E_2F70, Some(zoid_list)),
+                    _ => (0x080E_3EA0, None),
+                };
+                failures.extend(compare_database(address, argument, &format!("case {case} at {address:#x}")));
+                assert!(failures.len() < 4, "{failures:#?}");
+            }
+            STACK_SCANLINE_EVENT.store(false, std::sync::atomic::Ordering::Relaxed);
+            assert!(failures.is_empty(), "{failures:#?}");
         }
 
         #[test]

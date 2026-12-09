@@ -767,6 +767,7 @@ extern void RunBattleScene(void) asm("func_080CD6D8");
 extern void RunZoidFormChangeScene(void) asm("func_080CFEE4");
 extern void RunClearDataSave(void) asm("func_080A68F0");
 extern void RunCredits(void) asm("func_080E5000");
+extern void RunDatabase(void) asm("func_080E3EA0");
 extern uint32_t g_initial_mode_override;
 void RunGameStateMachine(void) {
     ResetEquipmentStatBufferDepth();
@@ -805,9 +806,7 @@ void RunGameStateMachine(void) {
         } else if (mode == 12u) {
             RunTownMap();
         } else if (mode == 15u) {
-            /* Zoid Database viewer (func_080E2F70) requires 3D battle scene models; return to caller safely */
-            fprintf(stderr, "[RunGameStateMachine] Database mode (15) returning to caller until 3D models are linked.\n");
-            *(volatile u32 *)GBA_PTR(0x02021690u) = (*(volatile u8 *)GBA_PTR(0x02032E5Cu) == 1u) ? 4u : 2u;
+            RunDatabase();
         } else if (mode == 17u) {
             RunLoadGame();
         } else if (mode == 18u) {

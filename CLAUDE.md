@@ -82,6 +82,13 @@ All eleven scenes `EventCallSceneFunction` runs (numbers 0-10) are compiled in `
 - A new game does not reset the player name, battle quote, database catalogue or link records (the old shim did).
 - For ROM comparison of a task loop that never returns, use `native_test_run_for_yields` and stop the ROM side by panicking out of the interpreter (see `title_particles_match_the_rom`).
 
+### Database (game mode 15): ported
+`game/modes/run_database.c` (the menu state machine), `ui/initialize_database_menu.c` and the three viewers `ui/run_zoid_database_viewer.c`, `run_character_database_viewer.c` and `run_equipment_database_viewer.c` (shared `ui/database_viewer.h`) are compiled and compared with the ROM by `database_screens_match_the_rom` (240 random cases: seen-bit densities, random and scripted key walks down the menus, every entry point). The host's own "database returns to caller" stub in `RunGameStateMachine` is gone.
+- The scrolling text window (`initialize_`, `refresh_`, `update_scrolling_text_window_*.c`) was half-ported and not 64-bit clean (8-byte reads of the text pointer and sprite handles); it is now clean C with u32 handles in GBA memory and is covered through the viewers.
+- Test notes: the scanline event the Zoid and equipment pages insert lives on the stack, so its address differs per side; `STACK_SCANLINE_EVENT` masks the list head in the wait traces. `compare_runs` now re-runs a failing comparison and reports the first differing byte at the first differing wait (`SNAPSHOT_AT`).
+- Mutation-checked. Survivors that cannot differ: the equipment id 100 boundary (no id 100 in the list), character 72 (in no list). Not reached: the `% 16` and `% 8` animation cycle wrap in the character viewer (needs 15+ finished animations in one visit).
+- Original quirk kept out: destroying a null body group (Zoid without a body) reads BIOS on the GBA; the port skips it.
+
 ### Challenge mode
 Not reachable: `RunChallengeMenu` is not compiled, and neither is the `InitializeChallengeBattleUnits` it calls. Port them together.
 
@@ -114,7 +121,7 @@ cargo test
 ```
 - `.cargo/config.toml` sets `ZOIDS_STRICT_CALLBACKS = "1"` by default.
 - Speed: tests build the Rust at `opt-level = 1` and the build script at 2, while the C stays at `-O0` in debug builds (`new_c_build` in `build.rs`) and compiles in parallel. Tests share one GBA memory, so they run one at a time under `ENGINE_LOCK`; a slow comparison can split itself over child processes with `shard_across_processes`.
-- `build.rs` must pass `run_static_porting_checks()` with zero warnings, and all 388 tests (`ppu::tests::*`, `ffi::tests::*`, and `ffi::tests::battle_c::*`) must pass.
+- `build.rs` must pass `run_static_porting_checks()` with zero warnings, and all 389 tests (`ppu::tests::*`, `ffi::tests::*`, and `ffi::tests::battle_c::*`) must pass.
 - `ffi::tests::battle_c::*` (in `src/ffi.rs`) call the ported battle C directly through FFI by `func_08...` alias and poke/read GBA memory at its real fixed addresses (RAM, ROM, sprites). When you port a function, add tests there; a good check is to mutate the C and confirm a test fails (beware equivalent mutants). They `return` early if no ROM is loaded, so a missing `ZoidsLegacy.gba` makes them pass vacuously.
 - Known open question: `AddBattleEffect`'s slot scan can reach index 32 (one past `effects[]`) because it wraps only when `slot > 0x1F`; the C matches the m2c output but is untested for a full table.
 
