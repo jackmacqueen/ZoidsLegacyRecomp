@@ -15044,6 +15044,59 @@ mod tests {
             assert!(failures.is_empty(), "{:#?}", &failures[..failures.len().min(8)]);
         }
 
+        /// The PSG synthesiser fed by the real engine: which songs use which channels.
+        #[test]
+        fn songs_drive_the_psg_channels() {
+            use std::sync::Mutex;
+            static APU: Mutex<Option<crate::apu::Apu>> = Mutex::new(None);
+            extern "C" fn write(address: u32, value: u32) {
+                if let Some(apu) = APU.lock().unwrap().as_mut() {
+                    apu.write(address, value as u8);
+                }
+            }
+            unsafe extern "C" {
+                fn native_set_register_sink(sink: Option<extern "C" fn(u32, u32)>);
+            }
+            let Some(_guard) = setup() else { return };
+            unsafe { audio_engine::native_test_set_silent_audio(0) };
+            let start = audio_state();
+            unsafe { audio_engine::initialize_audio() };
+            let ready = audio_state();
+            let (mut with_sound, mut loudest) = (0, 0.0f32);
+            let songs = valid_songs();
+            for &song in songs.iter().step_by(3) {
+                restore_audio_state(&ready);
+                *APU.lock().unwrap() = Some(crate::apu::Apu::new());
+                // the engine set the master switches at start-up: replay them
+                for register in [0x80u32, 0x81, 0x82, 0x84] {
+                    let value = rd8(0x0400_0000 + register);
+                    APU.lock().unwrap().as_mut().unwrap().write(0x0400_0000 + register, value);
+                }
+                unsafe {
+                    native_set_register_sink(Some(write));
+                    audio_engine::play_song(song as i32);
+                }
+                let (spf, rate) = (rd32(0x0300_6B30 + 16) as usize, rd32(0x0300_6B30 + 20) as f32);
+                let mut peak = 0.0f32;
+                for _ in 0..300 {
+                    unsafe {
+                        audio_engine::sound_vsync();
+                        audio_engine::sound_main();
+                    }
+                    let samples = APU.lock().unwrap().as_mut().unwrap().render(spf, rate);
+                    assert!(samples.iter().all(|s| s.is_finite() && s.abs() < 4.0), "song {song}: {samples:?}");
+                    peak = samples.iter().fold(peak, |m, s| m.max(s.abs()));
+                }
+                with_sound += (peak > 0.02) as u32;
+                loudest = loudest.max(peak);
+            }
+            unsafe { native_set_register_sink(None) };
+            *APU.lock().unwrap() = None;
+            restore_audio_state(&start);
+            eprintln!("{with_sound} of {} songs drive the PSG channels, loudest {loudest}", songs.len().div_ceil(3));
+            assert!(with_sound > 3 && loudest < 1.5, "{with_sound} songs, loudest {loudest}");
+        }
+
         #[test]
         fn zoid_data_and_item_screens_match_the_rom() {
             pause_screens_match_the_rom(2000, 160, &[(0x080B_0980, None), (0x080A_F924, None)]);

@@ -1,14 +1,17 @@
 //! Plays the sound the game's mixer produces.
 //!
 //! The ported sound engine mixes one frame at a time into a mono, signed 8-bit buffer (what the
-//! GBA's DMA would stream to the speaker at the mixing rate). Each frame's samples are handed to
-//! `sink`; the audio device's callback resamples them to its own rate and plays them. The device
-//! is optional: without one the engine still runs and the game's timing is unchanged.
+//! GBA's DMA would stream to the speaker at the mixing rate), and writes the sound registers that
+//! drive the PSG channels. `register_sink` follows those writes in `Apu`; each frame's samples are
+//! handed to `sink`, which adds what the PSG channels played in that time. The audio device's
+//! callback resamples the result to its own rate and plays it. The device is optional: without
+//! one the engine still runs and the game's timing is unchanged.
 
+use crate::apu::Apu;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{Device, Error, FromSample, OutputCallbackInfo, SampleFormat, SizedSample, StreamConfig, I24};
 use std::collections::VecDeque;
-use std::sync::Mutex;
+use std::sync::{LazyLock, Mutex};
 
 /// The game's volume: the GBA outputs the mix at about half of full scale.
 const GAIN: f32 = 0.5;
@@ -30,11 +33,18 @@ impl Playback {
     }
 
     /// A frame of signed 8-bit samples mixed at `rate` Hz.
+    #[cfg(test)]
     pub fn push(&mut self, samples: &[i8], rate: u32) {
+        let samples: Vec<f32> = samples.iter().map(|&s| s as f32 / 128.0).collect();
+        self.push_samples(&samples, rate);
+    }
+
+    /// A frame of samples (-1..1) mixed at `rate` Hz.
+    pub fn push_samples(&mut self, samples: &[f32], rate: u32) {
         if rate != 0 {
             self.rate = rate as f32;
         }
-        self.queue.extend(samples.iter().map(|&s| s as f32 / 128.0));
+        self.queue.extend(samples.iter().copied());
         let most = (self.rate * MAX_LATENCY) as usize;
         if self.queue.len() > most {
             let excess = self.queue.len() - most;
@@ -68,16 +78,32 @@ impl Playback {
 
 static PLAYBACK: Mutex<Playback> = Mutex::new(Playback::new());
 
+static APU: LazyLock<Mutex<Apu>> = LazyLock::new(|| Mutex::new(Apu::new()));
+
+/// Called by the sound engine for every sound register it writes.
+extern "C" fn register_sink(address: u32, value: u32) {
+    if let Ok(mut apu) = APU.lock() {
+        apu.write(address, value as u8);
+    }
+}
+
 /// Called by the sound engine after each frame's mix (see `native_set_audio_sink`).
 extern "C" fn sink(samples: *const i8, count: u32, rate: u32) {
     let samples = unsafe { std::slice::from_raw_parts(samples, count as usize) };
+    let mut mixed: Vec<f32> = samples.iter().map(|&s| s as f32 / 128.0).collect();
+    if let Ok(mut apu) = APU.lock() {
+        for (sample, psg) in mixed.iter_mut().zip(apu.render(count as usize, rate as f32)) {
+            *sample += psg;
+        }
+    }
     if let Ok(mut playback) = PLAYBACK.lock() {
-        playback.push(samples, rate);
+        playback.push_samples(&mixed, rate);
     }
 }
 
 unsafe extern "C" {
     fn native_set_audio_sink(sink: extern "C" fn(*const i8, u32, u32));
+    fn native_set_register_sink(sink: extern "C" fn(u32, u32));
 }
 
 /// Keeps the output stream alive.
@@ -106,7 +132,19 @@ pub fn start() -> Option<Output> {
     }
     .map_err(|e| eprintln!("[audio] cannot play: {e}"))
     .ok()?;
-    unsafe { native_set_audio_sink(sink) };
+    // the engine may have set the master switches before this ran: catch up
+    let io = crate::ffi::io();
+    if let Ok(mut apu) = APU.lock() {
+        for register in [0x80usize, 0x81, 0x82, 0x84] {
+            if let Some(&value) = io.get(register) {
+                apu.write(0x0400_0000 + register as u32, value);
+            }
+        }
+    }
+    unsafe {
+        native_set_register_sink(register_sink);
+        native_set_audio_sink(sink);
+    }
     Some(Output { _stream: stream })
 }
 

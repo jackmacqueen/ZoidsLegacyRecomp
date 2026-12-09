@@ -1,3 +1,4 @@
+mod apu;
 mod audio;
 mod ffi;
 mod ppu;
