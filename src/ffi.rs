@@ -1336,6 +1336,11 @@ mod tests {
             if !is_rom_loaded() {
                 return None;
             }
+            // sound is off unless a test asks for it (songs end at once, as the old stubs did)
+            unsafe extern "C" {
+                fn native_test_set_silent_audio(silent: i32);
+            }
+            unsafe { native_test_set_silent_audio(1) };
             Some(guard)
         }
 
@@ -9634,13 +9639,13 @@ mod tests {
             fn audio_stop_song(song: i32);
             #[link_name = "func_08092EB0"]
             fn audio_song_player_stopped(song: i32) -> i32;
-            #[link_name = "func_08092ECC"]
+            #[link_name = "func_08092EE4"]
             fn audio_music_player_stopped(player: i32) -> i32;
-            #[link_name = "func_08092EE8"]
-            fn audio_set_volume(volume: i32);
             #[link_name = "func_08092F0C"]
-            fn audio_fade_out(speed: i32);
-            #[link_name = "func_08092F30"]
+            fn audio_set_volume(song: i32, volume: i32);
+            #[link_name = "func_08092F3C"]
+            fn audio_fade_out(song: i32, duration: i32);
+            #[link_name = "func_08092F7C"]
             fn audio_play_and_wait(song: i32);
             #[link_name = "func_080ECD34"]
             fn bios_lz77_to_vram(source: usize, destination: usize);
@@ -9658,15 +9663,15 @@ mod tests {
             fn call(&mut self, address: u32, args: [u32; 4]) -> Option<u32> {
                 match address {
                     0x0809_2E84 => unsafe { play_song_for_rom(args[0]) },
-                    // the sound engine is not run: both sides use the host's stand-ins
+                    // the sound engine is not compared here: both sides use the host's
                     0x0809_2E74 => unsafe { audio_play_or_continue(args[0] as i32) },
                     0x0809_2E94 => unsafe { audio_start_player(args[0] as i32, args[1] as i32) },
                     0x0809_2EA0 => unsafe { audio_stop_song(args[0] as i32) },
                     0x0809_2EB0 => return Some(unsafe { audio_song_player_stopped(args[0] as i32) } as u32),
-                    0x0809_2ECC => return Some(unsafe { audio_music_player_stopped(args[0] as i32) } as u32),
-                    0x0809_2EE8 => unsafe { audio_set_volume(args[0] as i32) },
-                    0x0809_2F0C => unsafe { audio_fade_out(args[0] as i32) },
-                    0x0809_2F30 => unsafe { audio_play_and_wait(args[0] as i32) },
+                    0x0809_2EE4 => return Some(unsafe { audio_music_player_stopped(args[0] as i32) } as u32),
+                    0x0809_2F0C => unsafe { audio_set_volume(args[0] as i32, args[1] as i32) },
+                    0x0809_2F3C => unsafe { audio_fade_out(args[0] as i32, args[1] as i32) },
+                    0x0809_2F7C => unsafe { audio_play_and_wait(args[0] as i32) },
                     0x0809_46A0 => unsafe { update_sprites_and_build_oam() },
                     0x0809_4578 => unsafe { sort_active_sprites() },
                     // BIOS maths is a software interrupt: both sides use the host's.
@@ -14687,6 +14692,261 @@ mod tests {
                 }
                 restore_save(&before.1);
             }
+            assert!(failures.is_empty(), "{failures:#?}");
+        }
+
+        mod audio_engine {
+            unsafe extern "C" {
+                #[link_name = "func_08092E2C"]
+                pub fn initialize_audio();
+                #[link_name = "func_08092E84"]
+                pub fn play_song(song: i32);
+                #[link_name = "func_08092E74"]
+                pub fn play_or_continue_song(song: i32);
+                #[link_name = "func_08092EA0"]
+                pub fn stop_song(song: i32);
+                #[link_name = "func_08092F0C"]
+                pub fn set_song_volume(song: i32, volume: i32);
+                #[link_name = "func_08092F3C"]
+                pub fn fade_out_song(song: i32, duration: i32);
+                pub fn native_test_set_silent_audio(silent: i32);
+                #[link_name = "func_080EAAA4"]
+                pub fn sound_main();
+                #[link_name = "func_080EB084"]
+                pub fn sound_vsync();
+                #[link_name = "func_08092EB0"]
+                pub fn song_player_stopped(song: i32) -> i32;
+                #[link_name = "func_08092EE4"]
+                pub fn music_player_stopped(player: i32) -> i32;
+                #[link_name = "func_080ECD2C"]
+                pub fn bios_cpu_set(source: usize, destination: usize, control: u32);
+                #[link_name = "func_080ECD28"]
+                pub fn bios_cpu_fast_set(source: usize, destination: usize, control: u32);
+            }
+        }
+
+        /// The ROM's sound engine on the host's BIOS copies.
+        struct AudioHost;
+        impl crate::thumb::Host for AudioHost {
+            fn call(&mut self, address: u32, args: [u32; 4]) -> Option<u32> {
+                use audio_engine::*;
+                // an ARM routine: the high word of a 32-bit product
+                if address == 0x080E_AA94 {
+                    return Some(((args[0] as u64 * args[1] as u64) >> 32) as u32);
+                }
+                unsafe {
+                    match address {
+                        0x080E_CD2C => bios_cpu_set(args[0] as usize, args[1] as usize, args[2]),
+                        0x080E_CD28 => bios_cpu_fast_set(args[0] as usize, args[1] as usize, args[2]),
+                        _ => return None,
+                    }
+                }
+                Some(0)
+            }
+            fn call_pointer(&mut self, target: u32, _args: [u32; 4]) -> u32 {
+                panic!("the sound engine called {target:#x}")
+            }
+        }
+
+        /// What the engine changes: the compared memory, and IWRAM up to the interpreter's stack.
+        fn audio_state() -> Vec<u8> {
+            let mut image = capture_memory();
+            image.extend_from_slice(unsafe { std::slice::from_raw_parts(0x0300_7000usize as *const u8, 0xE00) });
+            image
+        }
+
+        fn restore_audio_state(image: &[u8]) {
+            restore_memory(image);
+            let tail = &image[image.len() - 0xE00..];
+            unsafe { std::ptr::copy_nonoverlapping(tail.as_ptr(), 0x0300_7000usize as *mut u8, 0xE00) };
+        }
+
+        /// The engine's own memory and the sound registers: IWRAM from the music tracks up, and IO.
+        fn engine_image() -> Vec<u8> {
+            let mut image = Vec::new();
+            for (base, size) in [(0x0300_6000u32, 0x1D00usize), (0x0400_0000, 0x400)] {
+                image.extend_from_slice(unsafe { std::slice::from_raw_parts(base as usize as *const u8, size) });
+            }
+            image
+        }
+
+        fn restore_engine_image(image: &[u8]) {
+            unsafe {
+                std::ptr::copy_nonoverlapping(image.as_ptr(), 0x0300_6000usize as *mut u8, 0x1D00);
+                std::ptr::copy_nonoverlapping(image[0x1D00..].as_ptr(), 0x0400_0000usize as *mut u8, 0x400);
+            }
+        }
+
+        fn engine_difference(a: &[u8], b: &[u8]) -> Option<String> {
+            let at = (0..a.len()).find(|&i| a[i] != b[i])?;
+            let address = if at < 0x1D00 { 0x0300_6000 + at as u32 } else { 0x0400_0000 + (at - 0x1D00) as u32 };
+            let count = (0..a.len()).filter(|&i| a[i] != b[i]).count();
+            Some(format!("{address:#010x}: C {:#04x}, ROM {:#04x} ({count} bytes differ)", a[at], b[at]))
+        }
+
+        /// The engine's stack use is small: only the top is cleared (the rest of IWRAM holds the host's data).
+        fn clear_interpreter_stack() {
+            for address in crate::thumb::STACK_TOP - 0x200..crate::thumb::STACK_TOP {
+                wr8(address, 0);
+            }
+        }
+
+        /// SoundMain without the mixer, from the ROM's own routines.
+        fn rom_sound_main() {
+            let sound = rd32(0x0300_7FF0);
+            if rd32(sound) != 0x6873_6D53 {
+                return;
+            }
+            wr32(sound, 0x6873_6D54);
+            if rd32(sound + 32) != 0 {
+                crate::thumb::Cpu::call(0x080E_B0C0, &[rd32(sound + 36)], &mut AudioHost);
+            }
+            if rd32(sound + 40) == 0x080E_C241 {
+                crate::thumb::Cpu::call(0x080E_C240, &[sound], &mut AudioHost);
+            }
+            wr32(sound, 0x6873_6D53);
+        }
+
+        /// The ROM's initialisation, without the waits for a scanline (the host never gets there).
+        fn rom_initialize_audio() {
+            let old = [rd16(0x080E_BC04), rd16(0x080E_BC0C)];
+            wr16(0x080E_BC04, 0x46C0);
+            wr16(0x080E_BC0C, 0x46C0);
+            clear_interpreter_stack();
+            crate::thumb::Cpu::call(0x0809_2E2C, &[], &mut AudioHost);
+            wr16(0x080E_BC04, old[0]);
+            wr16(0x080E_BC0C, old[1]);
+        }
+
+        fn song_count() -> u32 {
+            (0..400).find(|&i| rd32(0x086A_46C4 + i * 8) >> 24 != 8).unwrap_or(400)
+        }
+
+        /// Song table entries that are songs: tracks in the ROM, a tone table in the ROM.
+        fn valid_songs() -> Vec<u32> {
+            (0..song_count())
+                .filter(|&i| {
+                    let header = rd32(0x086A_46C4 + i * 8);
+                    let tracks = rd8(header);
+                    (1..=16).contains(&tracks)
+                        && rd32(header + 4) >> 24 == 8
+                        && (0..tracks as u32).all(|t| rd32(header + 8 + t * 4) >> 24 == 8)
+                })
+                .collect()
+        }
+
+        #[test]
+        fn the_sound_engine_starts_like_the_rom() {
+            let Some(_guard) = setup() else { return };
+            unsafe { audio_engine::native_test_set_silent_audio(0) };
+            let start = audio_state();
+            unsafe { audio_engine::initialize_audio() };
+            let c = audio_state();
+            restore_audio_state(&start);
+            rom_initialize_audio();
+            let rom = audio_state();
+            assert_ne!(rd32(0x0300_7FF0), 0, "the engine was set up");
+            let (c_tail, rom_tail) = (&c[c.len() - 0xE00..], &rom[rom.len() - 0xE00..]);
+            let differing: Vec<String> = (0..0xD00).filter(|&i| c_tail[i] != rom_tail[i]).take(16).map(|i| format!("{:#x}: C {:#x} ROM {:#x}", 0x0300_7000 + i, c_tail[i], rom_tail[i])).collect();
+            assert!(differing.is_empty(), "{differing:#?}");
+            assert_eq!(first_difference(&c[..c.len() - 0xE00], &rom[..rom.len() - 0xE00]), None);
+            assert!(song_count() > 50, "{} songs", song_count());
+        }
+
+        #[test]
+        fn music_plays_like_the_rom() {
+            let Some(_guard) = setup() else { return };
+            unsafe { audio_engine::native_test_set_silent_audio(0) };
+            let start = audio_state();
+            unsafe { audio_engine::initialize_audio() };
+            let ready = audio_state();
+            let songs = valid_songs();
+            assert!(songs.len() > 40, "{} songs", songs.len());
+            let mut failures = Vec::new();
+            for case in 0..60u32 {
+                restore_audio_state(&ready);
+                let mut next = random_from(13_000 + case);
+                let song = songs[if case < 40 { (case as usize * songs.len()) / 40 } else { next(songs.len() as u32) as usize }] as i32;
+                let frames = 200 + next(500);
+                // what is done to the song, and when
+                let action = next(7);
+                let other = songs[next(songs.len() as u32) as usize] as i32;
+                let at = 1 + next(frames - 1);
+                let mut state = engine_image();
+                let mut log = format!("case {case} song {song} action {action} at {at}:");
+                for side in 0..2 {
+                    // the same start on both sides
+                    let _ = side;
+                }
+                // start
+                restore_engine_image(&state);
+                unsafe { audio_engine::play_song(song) };
+                let c_start = engine_image();
+                restore_engine_image(&state);
+                clear_interpreter_stack();
+                crate::thumb::Cpu::call(0x0809_2E84, &[song as u32], &mut AudioHost);
+                let rom_start = engine_image();
+                if let Some(d) = engine_difference(&c_start, &rom_start) {
+                    failures.push(format!("{log} starting: {d}"));
+                    continue;
+                }
+                state = c_start;
+                for frame in 0..frames {
+                    restore_engine_image(&state);
+                    if frame == at {
+                        match action {
+                            1 => unsafe { audio_engine::stop_song(song) },
+                            2 => unsafe { audio_engine::fade_out_song(song, 60 + (case as i32 % 3) * 100) },
+                            3 => unsafe { audio_engine::set_song_volume(song, (case as i32 * 37) % 300) },
+                            4 => unsafe { audio_engine::play_or_continue_song(song) },
+                            5 => unsafe { audio_engine::play_song(other) },
+                            6 => unsafe { audio_engine::play_or_continue_song(other) },
+                            _ => {}
+                        }
+                    }
+                    unsafe { audio_engine::sound_vsync() };
+                    let c_queries = unsafe { [audio_engine::song_player_stopped(song), audio_engine::song_player_stopped(other), audio_engine::music_player_stopped(0), audio_engine::music_player_stopped(1), audio_engine::music_player_stopped(2), audio_engine::music_player_stopped(3)] };
+                    unsafe { audio_engine::sound_main() };
+                    let c = engine_image();
+                    restore_engine_image(&state);
+                    clear_interpreter_stack();
+                    if frame == at {
+                        match action {
+                            1 => { crate::thumb::Cpu::call(0x0809_2EA0, &[song as u32], &mut AudioHost); }
+                            2 => { crate::thumb::Cpu::call(0x0809_2F3C, &[song as u32, (60 + (case as i32 % 3) * 100) as u32], &mut AudioHost); }
+                            3 => { crate::thumb::Cpu::call(0x0809_2F0C, &[song as u32, ((case as i32 * 37) % 300) as u32], &mut AudioHost); }
+                            4 => { crate::thumb::Cpu::call(0x0809_2E74, &[song as u32], &mut AudioHost); }
+                            5 => { crate::thumb::Cpu::call(0x0809_2E84, &[other as u32], &mut AudioHost); }
+                            6 => { crate::thumb::Cpu::call(0x0809_2E74, &[other as u32], &mut AudioHost); }
+                            _ => {}
+                        }
+                    }
+                    crate::thumb::Cpu::call(0x080E_B084, &[], &mut AudioHost);
+                    let rom_queries = [
+                        crate::thumb::Cpu::call(0x0809_2EB0, &[song as u32], &mut AudioHost),
+                        crate::thumb::Cpu::call(0x0809_2EB0, &[other as u32], &mut AudioHost),
+                        crate::thumb::Cpu::call(0x0809_2EE4, &[0], &mut AudioHost),
+                        crate::thumb::Cpu::call(0x0809_2EE4, &[1], &mut AudioHost),
+                        crate::thumb::Cpu::call(0x0809_2EE4, &[2], &mut AudioHost),
+                        crate::thumb::Cpu::call(0x0809_2EE4, &[3], &mut AudioHost),
+                    ];
+                    if c_queries.map(|q| q as u32) != rom_queries {
+                        log.push_str(&format!(" frame {frame}: queries C {c_queries:?}, ROM {rom_queries:?}"));
+                        failures.push(log.clone());
+                        break;
+                    }
+                    if std::env::var("AUDIO_TRACE").is_ok() { eprintln!("rom {case} song {song} frame {frame} action {action} at {at}"); }
+                    rom_sound_main();
+                    let rom = engine_image();
+                    if let Some(d) = engine_difference(&c, &rom) {
+                        log.push_str(&format!(" frame {frame}: {d}"));
+                        failures.push(log.clone());
+                        break;
+                    }
+                    state = c;
+                }
+            }
+            restore_audio_state(&start);
             assert!(failures.is_empty(), "{failures:#?}");
         }
 

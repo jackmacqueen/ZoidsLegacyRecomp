@@ -275,8 +275,14 @@ void native_test_run_for_yields(void (*loop)(void), u32 yields) {
     g_test_yields_left = 0;
 }
 
+extern void UpdateSoundMixer(void) asm("func_080EB748");
+extern void SoundVSync(void) asm("func_080EB084");
+
 void YieldTaskForUpdates(s32 updates) {
     if (g_current_slot < 0 || g_current_slot >= NATIVE_TASK_CONTEXT_COUNT) {
+        /* a wait outside a task is one frame: the sound engine runs as in a frame update */
+        SoundVSync();
+        UpdateSoundMixer();
         if (g_test_yield_hook) {
             g_test_yield_hook();
         }

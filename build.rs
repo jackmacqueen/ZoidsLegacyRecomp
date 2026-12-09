@@ -771,6 +771,7 @@ const DECOMP_M1_SOURCES: &[&str] = &[
     "save/init_sram_access.c",
     "save/invalidate_save_blocks.c",
     "save/transfer_save_block.c",
+    "audio/m4a.c",
     "save/read_save_block_0.c",
     "save/read_save_block_1.c",
     "save/read_save_block_2.c",
@@ -1820,7 +1821,6 @@ fn main() {
         "native_bridge.c",
         "bios_shims.c",
         "task_scheduler.c",
-        "audio_stubs.c",
         "native_overrides.c",
         "sram_and_menus.c",
     ];
@@ -1990,7 +1990,6 @@ fn main() {
         .file(shims_dir.join("native_bridge.c"))
         .file(shims_dir.join("bios_shims.c"))
         .file(shims_dir.join("task_scheduler.c"))
-        .file(shims_dir.join("audio_stubs.c"))
         .file(shims_dir.join("native_overrides.c"))
         .file(shims_dir.join("sram_and_menus.c"))
         .file(&rom_table_path)

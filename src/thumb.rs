@@ -45,8 +45,26 @@ pub struct Cpu {
     v: bool,
 }
 
+static LAST_PC: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+pub static PC_RING: [std::sync::atomic::AtomicU32; 64] = [const { std::sync::atomic::AtomicU32::new(0) }; 64];
+static RING_AT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// The last instructions run, oldest first (for a report when something goes wrong).
+pub fn recent_pcs() -> String {
+    let at = RING_AT.load(std::sync::atomic::Ordering::Relaxed) as usize;
+    (0..64).map(|i| format!("{:x}", PC_RING[(at + i) % 64].load(std::sync::atomic::Ordering::Relaxed))).collect::<Vec<_>>().join(" ")
+}
+
 fn check(address: u32, size: u32) {
     let region = address >> 24;
+    assert!(
+        !(region == 2 && address & 0x00FF_FFFF >= 0x4_0000)
+            && !(region == 3 && address & 0x00FF_FFFF >= 0x8000)
+            && !(region == 4 && address & 0x00FF_FFFF >= 0x400),
+        "thumb: {size}-byte access beyond the memory at {address:#010x} (pc {:#x}), recent {}",
+        LAST_PC.load(std::sync::atomic::Ordering::Relaxed),
+        recent_pcs()
+    );
     assert!(
         (2..=8).contains(&region) && address % size == 0,
         "thumb: bad {size}-byte access at {address:#010x}"
@@ -239,6 +257,9 @@ impl Cpu {
 
     fn step(&mut self, host: &mut dyn Host) {
         let pc = self.r[15];
+        LAST_PC.store(pc, std::sync::atomic::Ordering::Relaxed);
+        let at = RING_AT.fetch_add(1, std::sync::atomic::Ordering::Relaxed) as usize;
+        PC_RING[at % 64].store(pc, std::sync::atomic::Ordering::Relaxed);
         assert!(pc >> 24 == 8, "thumb: running outside ROM at {pc:#010x}");
         let op = read16(pc);
         self.r[15] = pc + 2;
