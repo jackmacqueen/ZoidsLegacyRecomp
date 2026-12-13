@@ -2840,7 +2840,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "zoids-legacy-hd2d"
+name = "zoids-legacy-recomp"
 version = "0.1.0"
 dependencies = [
  "bytemuck",

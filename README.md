@@ -32,7 +32,7 @@ Q / E = L / R. `--headless-frames N` runs N frames without a window.
 
 The hand-ported C is compared against the game's own machine code from your ROM: a small Thumb/ARM
 interpreter (`src/thumb.rs`, tests only) runs the original function and the port from the same memory state
-and compares all of RAM, VRAM, OAM and the sounds at every frame wait, over random states. About 460 tests
+and compares all of RAM, VRAM, OAM and the sounds at every frame wait, over random states. About 410 tests
 (they skip silently when no ROM is present, so a missing `ZoidsLegacy.gba` makes them pass without checking).
 `CLAUDE.md` and `DESHIMMING_GUIDE.md` are the working notes: what is ported, the porting rules for the 64-bit
 host (pointer tables hold 32-bit GBA addresses, C89), and which shims stay for good.
