@@ -2,7 +2,7 @@
 
 ## What We Are Doing
 
-`zoidslegacyhd` originally used hand-written C reimplementations ("shims") in `native_shims/` to stand in for GBA functions that couldn't be compiled directly on a 64-bit host (due to ARM/Thumb inline assembly, 32-bit pointer assumptions, or missing dependencies).
+`ZoidsLegacyRecomp` originally used hand-written C reimplementations ("shims") in `native_shims/` to stand in for GBA functions that couldn't be compiled directly on a 64-bit host (due to ARM/Thumb inline assembly, 32-bit pointer assumptions, or missing dependencies).
 
 We are progressively **stripping the game-logic shims** in `native_shims/` and compiling the real decompiled C files from `vendor/ZoidsLegacyDecomp/src/` via `DECOMP_M1_SOURCES` in `build.rs`. Since `ZoidsLegacyDecomp` is our own fork, we edit the decomp C files directly to make them clean, 64-bit safe C89.
 

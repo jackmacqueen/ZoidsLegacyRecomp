@@ -1,7 +1,7 @@
 # CLAUDE.md — Project & De-Shimming Handoff
 
 ## Project Overview
-`zoidslegacyhd` is a native 64-bit Linux/Rust + C host port of *Zoids Legacy* (GBA), compiling the C decompilation in `vendor/ZoidsLegacyDecomp/src/` (our own fork and a git submodule — safe to edit directly, but commit inside the submodule first, then the pointer in the parent repo) alongside a GBA hardware/BIOS/OS runtime layer in `native_shims/`.
+`ZoidsLegacyRecomp` is a native 64-bit Linux/Rust + C host port of *Zoids Legacy* (GBA), compiling the C decompilation in `vendor/ZoidsLegacyDecomp/src/` (our own fork and a git submodule — safe to edit directly, but commit inside the submodule first, then the pointer in the parent repo) alongside a GBA hardware/BIOS/OS runtime layer in `native_shims/`.
 
 Read `DESHIMMING_GUIDE.md` for the full breakdown of which shims stay permanently vs. which are game-logic shims being removed.
 
