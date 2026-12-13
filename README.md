@@ -1,7 +1,7 @@
 # ZoidsLegacyRecomp
 
 A native 64-bit Linux port of *Zoids Legacy* (Game Boy Advance). The game's code is the C decompilation in
-[`vendor/ZoidsLegacyDecomp`](https://github.com/jackmacqueen/zoidslegacydecomp) (a fork of Jumar Macato's
+[`vendor/ZoidsLegacyDecomp`](https://github.com/jackmacqueen/ZoidsLegacyDecomp) (a fork of Jumar Macato's
 ZoidsLegacyDecomp), compiled for the host; a small runtime layer in `native_shims/` stands in for the GBA's
 hardware, BIOS and OS, and a Rust front end draws the picture, plays the sound and reads the keyboard.
 
