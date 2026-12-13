@@ -586,3 +586,8 @@ s32 CallFunctionR3(uintptr_t arg0, uintptr_t arg1, uintptr_t arg2, uintptr_t fn_
     return ((fn3_t)target)(arg0, arg1, arg2);
 }
 
+
+/* Sprite view margin read by UpdateSpritesAndBuildOam (GBA pixels past the screen's edges).
+   Always 0 here: the game's own 240x160 view. */
+int32_t native_view_margin_x = 0;
+int32_t native_view_margin_y = 0;
